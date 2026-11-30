@@ -319,3 +319,11 @@ def test_the_summary_comes_even_when_the_flood_has_stopped(caplog):
     assert [r.getMessage() for r in caplog.records] == [
         "rate limited in the last 30s: 1 dropped, 0 sent truncated"
     ]
+
+
+def test_resolver_is_another_name_for_forward(monkeypatch):
+    started = {}
+    monkeypatch.setattr("app.main.serve", lambda *args, **kwargs: started.update(args=args))
+    main(["--resolver", "127.0.0.1:5354"])
+    forwarder = started["args"][3]
+    assert forwarder.upstreams == [("127.0.0.1", 5354)]

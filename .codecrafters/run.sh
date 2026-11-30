@@ -8,4 +8,4 @@
 
 set -e # Exit on failure
 
-exec pipenv run python3 -m app.main "$@"
+exec python3 -m app.main "$@"  # standard library only: nothing to install

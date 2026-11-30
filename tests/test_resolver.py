@@ -56,13 +56,21 @@ out IN CNAME www.other.test.
 
 class Internet:
     def __init__(self):
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.bind(("127.0.0.2", 0))
-            self.port = probe.getsockname()[1]
-        self.servers = {
-            ip: FakeUpstream(authoritative(parse(text, origin)), ip, self.port)
-            for ip, (origin, text) in ZONES.items()
-        }
+        # Every server needs the same free port on its own address; if another socket takes
+        # it between the probe and the binds, start again with a new one.
+        for _ in range(20):
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.bind(("127.0.0.2", 0))
+                self.port = probe.getsockname()[1]
+            self.servers = {}
+            try:
+                for ip, (origin, text) in ZONES.items():
+                    zone = authoritative(parse(text, origin))
+                    self.servers[ip] = FakeUpstream(zone, ip, self.port)
+                return
+            except OSError:
+                self.close()
+        raise RuntimeError("no port free on every loopback address")
 
     def resolver(self, **kwargs) -> Resolver:
         return Resolver(roots=("127.0.0.2",), port=self.port, timeout=0.5, **kwargs)
