@@ -1,5 +1,6 @@
 """A fake upstream resolver and record makers shared by the tests."""
 
+import contextlib
 import socket
 import struct
 import threading
@@ -28,12 +29,16 @@ class FakeUpstream:
         self.address = self.sock.getsockname()
         threading.Thread(target=self.run, daemon=True).start()
         self.listener = None
-        if tcp is not None:  # also answer over TCP, on the same address and port
-            self.tcp_reply = tcp
-            self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.listener.bind(self.address)
-            self.listener.listen(8)
-            threading.Thread(target=self.run_tcp, daemon=True).start()
+        if tcp is not None:
+            self.serve_tcp(tcp)
+
+    def serve_tcp(self, reply: Reply) -> None:
+        """Also answer over TCP, on the same address and port."""
+        self.tcp_reply = reply
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.bind(self.address)
+        self.listener.listen(8)
+        threading.Thread(target=self.run_tcp, daemon=True).start()
 
     def run_tcp(self):
         while True:
@@ -66,9 +71,15 @@ class FakeUpstream:
                 self.sock.sendto(reply.to_bytes(), client)
 
     def close(self):
-        self.sock.close()
-        if self.listener is not None:
-            self.listener.close()
+        # On Linux, close() alone leaves a thread blocked in recvfrom (and the port bound)
+        # until a packet arrives; shutdown() wakes it.
+        for sock in (self.sock, self.listener):
+            if sock is None:
+                continue
+            # Windows refuses shutdown on an unconnected socket; close is enough there.
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            sock.close()
 
 
 def a(name, last=1, ttl=300):

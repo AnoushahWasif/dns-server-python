@@ -217,8 +217,8 @@ def test_a_truncated_answer_is_fetched_again_over_tcp(net):
         reply = whole(query)
         return Message(replace(reply.header, tc=True), reply.questions)
 
-    net.servers["127.0.0.4"].close()
-    net.servers["127.0.0.4"] = FakeUpstream(truncated, "127.0.0.4", net.port, tcp=whole)
+    net.replace("127.0.0.4", truncated)
+    net.servers["127.0.0.4"].serve_tcp(whole)
     answer = net.resolver().resolve(Question("www.example.test"))
     assert addresses(answer) == ["192.0.2.10"]
     assert len(net.servers["127.0.0.4"].tcp_queries) == 1
