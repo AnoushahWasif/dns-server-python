@@ -148,7 +148,7 @@ def test_glue_outside_the_referring_zone_is_ignored(net):
     net.replace("127.0.0.3", tld)
     resolver = net.resolver()
     assert addresses(resolver.resolve(Question("www.noglue.test"))) == ["192.0.2.70"]
-    assert addresses(resolver.cache.get("ns.provider.alt", Type.A)) == ["127.0.0.7"]
+    assert addresses(resolver.delegations.get("ns.provider.alt", Type.A)) == ["127.0.0.7"]
 
 
 def test_a_referral_upwards_is_servfail_not_a_loop(net):
@@ -222,3 +222,14 @@ def test_a_truncated_answer_is_fetched_again_over_tcp(net):
     answer = net.resolver().resolve(Question("www.example.test"))
     assert addresses(answer) == ["192.0.2.10"]
     assert len(net.servers["127.0.0.4"].tcp_queries) == 1
+
+
+def test_glue_is_used_to_find_servers_but_never_served_as_an_answer(net):
+    resolver = net.resolver()
+    resolver.resolve(Question("www.example.test"))
+    assert resolver.cache.get("ns1.example.test", Type.A) is None
+    assert addresses(resolver.delegations.get("ns1.example.test", Type.A)) == ["127.0.0.4"]
+    before = net.queries("127.0.0.4")
+    answer = resolver.resolve(Question("ns1.example.test"))
+    assert addresses(answer) == ["127.0.0.4"]
+    assert net.queries("127.0.0.4") == before + 1  # asked the zone itself, not the glue
