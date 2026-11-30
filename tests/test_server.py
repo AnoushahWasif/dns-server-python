@@ -1,6 +1,8 @@
 import socket
 import threading
 
+import pytest
+
 from app.main import serve
 from app.message import Header, Message, Question, Rcode
 from app.server import handle
@@ -67,3 +69,45 @@ def test_the_server_answers_over_real_udp():
         else:
             raise AssertionError("no reply")
     assert Message.parse(data).header.id == 0x1234
+
+
+class FlakySocket:
+    """Fails each kind of call once, then serves one query, then stops the loop."""
+
+    def __init__(self):
+        self.calls = []
+        self.incoming = [
+            ConnectionResetError(),
+            (QUERY, ("10.0.0.9", 53)),
+            (QUERY, ("10.0.0.9", 53)),
+        ]
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def bind(self, address):
+        pass
+
+    def recvfrom(self, size):
+        if not self.incoming:
+            raise KeyboardInterrupt  # end of the script
+        item = self.incoming.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    def sendto(self, data, address):
+        self.calls.append(data)
+        if len(self.calls) == 1:
+            raise OSError("network is unreachable")
+
+
+def test_the_loop_survives_resets_and_failed_sends(monkeypatch):
+    fake = FlakySocket()
+    monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
+    with pytest.raises(KeyboardInterrupt):
+        serve("127.0.0.1", 2053)
+    assert len(fake.calls) == 2  # the second reply went out after the first one failed
