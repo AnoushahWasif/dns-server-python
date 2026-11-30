@@ -9,7 +9,8 @@ from pathlib import Path
 
 from app.forwarder import Forwarder
 from app.message import FormatError, Message, Rcode, Type
-from app.server import LOOPBACK, Networks, handle
+from app.resolver import Resolver
+from app.server import LOOPBACK, Networks, Recursor, handle
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
@@ -33,7 +34,7 @@ def serve(
     host: str,
     port: int,
     zone: Zone | None = None,
-    forwarder: Forwarder | None = None,
+    forwarder: Recursor | None = None,
     allow: Networks = LOOPBACK,
     workers: int = 16,
 ) -> None:
@@ -93,8 +94,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=2053)
     parser.add_argument("--zone", type=Path, help="a zone file to answer from")
     parser.add_argument("--origin", default=".", help="origin if the file has no $ORIGIN")
-    parser.add_argument(
+    recursion = parser.add_mutually_exclusive_group()
+    recursion.add_argument(
         "--forward", type=upstream, action="append", default=[], help="upstream resolver"
+    )
+    recursion.add_argument(
+        "--recursive", action="store_true", help="resolve from the root servers ourselves"
     )
     parser.add_argument(
         "--allow",
@@ -112,11 +117,15 @@ def main(argv: list[str] | None = None) -> None:
         except (OSError, ZoneError) as error:
             sys.exit(f"can't load {args.zone}: {error}")
         log.info("answering for %s from %s", zone.origin, args.zone)
-    forwarder = Forwarder(args.forward) if args.forward else None
     allow = tuple(args.allow) if args.allow else LOOPBACK
-    if forwarder:
+    recursor: Recursor | None = None
+    if args.forward:
+        recursor = Forwarder(args.forward)
         log.info("forwarding to %s for %s", args.forward, ", ".join(map(str, allow)))
-    serve(args.host, args.port, zone, forwarder, allow, args.workers)
+    elif args.recursive:
+        recursor = Resolver()
+        log.info("resolving from the root for %s", ", ".join(map(str, allow)))
+    serve(args.host, args.port, zone, recursor, allow, args.workers)
 
 
 if __name__ == "__main__":

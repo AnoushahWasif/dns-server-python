@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 
 from app.main import serve
-from app.message import Header, Message, Question, Record, Type
-from app.query import ask, main, record_text, show
+from app.message import Header, Message, Question, Record, Type, decode_name, encode_name
+from app.query import _in_callers_case, ask, main, mixed_case, random_port_socket, record_text, show
 from app.zone import load
+from tests.fakes import a
 
 ZONE = load(Path(__file__).parent.parent / "examples" / "example.test.zone")
 
@@ -117,3 +118,60 @@ def test_a_null_mx_points_at_the_root_once():
     assert record_text(null_mx).endswith("\tMX\t0 .")
     root = Record(".", Type.NS, 1, 300, b"\x01a\x0croot-servers\x03net\x00")
     assert record_text(root).startswith(".\t300\tIN\tNS\ta.root-servers.net.")
+
+
+def test_mixed_case_only_changes_letter_case():
+    name = "www.example-1.com"
+    variants = {mixed_case(name) for _ in range(50)}
+    assert all(v.lower() == name for v in variants) and len(variants) > 10
+
+
+def test_source_ports_are_random_and_unprivileged():
+    ports = set()
+    for _ in range(20):
+        with random_port_socket() as sock:
+            ports.add(sock.getsockname()[1])
+    assert len(ports) > 15 and min(ports) >= 1024
+
+
+def test_a_0x20_reply_must_echo_the_case_exactly(upstreams):
+    echo = upstreams(
+        lambda q: Message(Header(id=q.header.id, qr=True), q.questions, [a(q.questions[0].name)])
+    )
+    reply = ask("www.example.com", Type.A, *echo.address, timeout=1, randomise_case=True)
+    sent = echo.queries[0].questions[0].name
+    assert sent.lower() == "www.example.com"
+    assert reply.questions[0].name == "www.example.com"  # back in the caller's spelling
+    assert reply.answers[0].name == "www.example.com"
+
+
+def test_a_server_that_lowercases_the_question_is_not_believed(upstreams):
+    lower = upstreams(
+        lambda q: Message(
+            Header(id=q.header.id, qr=True),
+            [Question(q.questions[0].name.lower(), q.questions[0].type)],
+        )
+    )
+    name = "abcdefghijklmnop.test"  # 16 letters: all-lowercase by chance is 1 in 65,536
+    with pytest.raises(TimeoutError):
+        ask(name, Type.A, *lower.address, timeout=0.3, randomise_case=True)
+
+
+def test_mixed_case_copied_from_our_question_is_undone_everywhere():
+    sent = "wWw.GiThUb.CoM"
+    reply = Message(
+        Header(id=1, qr=True),
+        [Question(sent)],
+        [
+            Record(sent, Type.CNAME, 1, 60, encode_name("GiThUb.CoM")),  # pointer into the question
+            Record("GiThUb.CoM", Type.A, 1, 60, bytes([192, 0, 2, 1])),
+        ],
+        [Record("GITHUB.COM", Type.NS, 1, 60, encode_name("ns.cdn.example"))],  # the server's own
+    )
+    fixed = _in_callers_case(reply, sent, "www.github.com")
+    assert fixed.questions[0].name == "www.github.com"
+    assert [r.name for r in fixed.answers] == ["www.github.com", "github.com"]
+    assert decode_name(fixed.answers[0].data, 0)[0] == "github.com"
+    # Only exact copies of what we sent are ours to undo; the server's own spelling stays.
+    assert fixed.authorities[0].name == "GITHUB.COM"
+    assert decode_name(fixed.authorities[0].data, 0)[0] == "ns.cdn.example"

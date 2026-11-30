@@ -104,6 +104,28 @@ class Zone:
     def contains(self, name: str) -> bool:
         return within(name, self.origin)
 
+    def delegation(self, name: str) -> tuple[list[Record], list[Record]] | None:
+        """If `name` is at or below a zone cut (NS records below our apex), the NS records and
+        their glue: the name belongs to another zone and the answer is a referral there."""
+        labels = name.lower().rstrip(".").split(".")
+        origin = self.origin.lower()
+        # From just below the apex down to the name itself: the highest cut wins.
+        for i in range(len(labels) - 1, -1, -1):
+            cut = ".".join(labels[i:])
+            if cut == origin or not within(cut, origin):
+                continue
+            ns = self.records.get((cut, Type.NS))
+            if ns:
+                targets = {decode_name(r.data, 0)[0].lower() for r in ns}
+                glue = [
+                    r
+                    for t in sorted(targets)
+                    for rtype in (Type.A, Type.AAAA)
+                    for r in self.records.get((t, rtype), [])
+                ]
+                return list(ns), glue
+        return None
+
     def lookup(self, qname: str, qtype: int) -> Answer:
         """The authoritative answer for a name inside this zone."""
         answers: list[Record] = []

@@ -3,21 +3,24 @@
 import socket
 import struct
 import threading
+import time
 from collections.abc import Callable
+from dataclasses import replace
 
 from app.message import Header, Message, Rcode, Record, Type, encode_name
+from app.zone import Zone
 
 Reply = Callable[[Message], Message | None]
 
 
 class FakeUpstream:
-    """A resolver on a local port that answers with whatever `reply` builds."""
+    """A DNS server on a local address that answers with whatever `reply` builds."""
 
-    def __init__(self, reply: Reply):
+    def __init__(self, reply: Reply, host: str = "127.0.0.1", port: int = 0):
         self.reply = reply
         self.queries: list[Message] = []
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind((host, port))
         self.address = self.sock.getsockname()
         threading.Thread(target=self.run, daemon=True).start()
 
@@ -25,7 +28,9 @@ class FakeUpstream:
         while True:
             try:
                 packet, client = self.sock.recvfrom(512)
-            except OSError:
+            except ConnectionResetError:  # Windows: an earlier client went away
+                continue
+            except OSError:  # closed
                 return
             query = Message.parse(packet)
             self.queries.append(query)
@@ -54,5 +59,27 @@ def answering(*records, rcode=Rcode.NOERROR, authorities=(), tc=False) -> Reply:
     def reply(query):
         header = Header(id=query.header.id, qr=True, ra=True, rcode=rcode, tc=tc)
         return Message(header, query.questions, list(records), list(authorities))
+
+    return reply
+
+
+def authoritative(zone: Zone, delay: float = 0.0) -> Reply:
+    """Answers like a real authoritative server for `zone`, using the real lookup code, and
+    REFUSED for anything outside it. Delegations (NS records below the apex) are referrals."""
+
+    def reply(query: Message) -> Message:
+        time.sleep(delay)
+        question = query.questions[0]
+        header = Header(id=query.header.id, qr=True, aa=True)
+        if not zone.contains(question.name):
+            return Message(replace(header, aa=False, rcode=Rcode.REFUSED), query.questions)
+        cut = zone.delegation(question.name)
+        if cut is not None:
+            ns, glue = cut
+            return Message(replace(header, aa=False), query.questions, [], ns, glue)
+        found = zone.lookup(question.name, question.type)
+        return Message(
+            replace(header, rcode=found.rcode), query.questions, found.answers, found.authorities
+        )
 
     return reply

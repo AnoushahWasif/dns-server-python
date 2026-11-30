@@ -5,6 +5,7 @@ instead of crashing. Names are str without the trailing dot ("example.com"); the
 """
 
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from enum import IntEnum
 
@@ -251,16 +252,19 @@ RDATA_SHAPES: dict[int, tuple[str | int, ...]] = {
 }
 
 
-def _expand_rdata(rtype: int, data: bytes, start: int, end: int) -> bytes:
-    """RDATA with any compressed names written out in full, so a Record no longer needs the
-    packet it came from. Types not listed here never carry compressed names (RFC 3597)."""
+def _expand_rdata(
+    rtype: int, data: bytes, start: int, end: int, rename: Callable[[str], str] = str
+) -> bytes:
+    """RDATA with any compressed names written out in full (each passed through `rename`), so a
+    Record no longer needs the packet it came from. Types not listed here never carry
+    compressed names (RFC 3597)."""
     if rtype not in RDATA_SHAPES:
         return data[start:end]
     out, pos = bytearray(), start
     for part in RDATA_SHAPES[rtype]:
         if part == NAME:
             name, pos = decode_name(data, pos)
-            out += encode_name(name)
+            out += encode_name(rename(name))
         else:  # that many fixed bytes
             out += data[pos : pos + part]
             pos += part
@@ -269,6 +273,12 @@ def _expand_rdata(rtype: int, data: bytes, start: int, end: int) -> bytes:
     if pos != end:
         raise FormatError(f"{Type(rtype).name} data doesn't fill its length")
     return bytes(out)
+
+
+def rename_record(record: Record, rename: Callable[[str], str]) -> Record:
+    """The record with `rename` applied to its owner and to any names inside its RDATA."""
+    data = _expand_rdata(record.type, record.data, 0, len(record.data), rename)
+    return replace(record, name=rename(record.name), data=data)
 
 
 @dataclass(frozen=True)

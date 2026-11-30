@@ -3,10 +3,17 @@
 import ipaddress
 import struct
 from dataclasses import replace
+from typing import Protocol
 
-from app.forwarder import Forwarder
 from app.message import Class, FormatError, Header, Message, Question, Rcode, Record, Type
-from app.zone import Zone
+from app.zone import Answer, Zone
+
+
+class Recursor(Protocol):
+    """Anything that answers questions outside our zone: the forwarder or the resolver."""
+
+    def resolve(self, question: Question) -> Answer: ...
+
 
 QUERY = 0  # the only opcode served; IQUERY, STATUS, NOTIFY and UPDATE get NOTIMP
 UDP_LIMIT = 512  # without EDNS(0), a UDP reply may not be longer (RFC 1035 4.2.1)
@@ -49,7 +56,7 @@ def fit_udp(reply: Message) -> bytes:
 def handle(
     packet: bytes,
     zone: Zone | None = None,
-    forwarder: Forwarder | None = None,
+    forwarder: Recursor | None = None,
     client: str = "127.0.0.1",
     allow: Networks = LOOPBACK,
 ) -> bytes | None:
@@ -83,6 +90,10 @@ def handle(
         return error_reply(header, Rcode.REFUSED, message, recursion)
     reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
     if zone is not None and zone.contains(question.name):
+        cut = zone.delegation(question.name)
+        if cut is not None:  # handed to a child zone: a referral, not an answer
+            ns, glue = cut
+            return fit_udp(Message(reply_header, message.questions, [], ns, glue))
         found = zone.lookup(question.name, question.type)
         reply_header = replace(reply_header, aa=True, rcode=found.rcode)
         answers = found.answers

@@ -10,8 +10,46 @@ import socket
 import struct
 import sys
 import time
+from dataclasses import replace
 
-from app.message import FormatError, Header, Message, Question, Rcode, Record, Type, decode_name
+from app.message import (
+    FormatError,
+    Header,
+    Message,
+    Question,
+    Rcode,
+    Record,
+    Type,
+    decode_name,
+    rename_record,
+)
+
+
+def mixed_case(name: str) -> str:
+    """0x20 encoding: each letter upper or lower at random. Servers echo the question byte for
+    byte, so a forged reply has to guess this too, about one more bit per letter on top of
+    the 16-bit ID."""
+    return "".join(c.upper() if secrets.randbits(1) else c.lower() for c in name)
+
+
+def random_port_socket(attempts: int = 10) -> socket.socket:
+    """A UDP socket on a source port picked with `secrets`, not left to the OS: the port is
+    the other secret (16 bits) an off-path attacker has to guess.
+
+    Bound on all interfaces because the route to the server decides which one is used. It's
+    a client socket, connected to one server straight after, so nothing else can reach it."""
+    for _ in range(attempts):
+        # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("0.0.0.0", 1024 + secrets.randbelow(65536 - 1024)))  # noqa: S104
+            return sock
+        except OSError:  # in use: try another
+            sock.close()
+    # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("0.0.0.0", 0))  # noqa: S104 - the OS's choice, rather than failing outright
+    return sock
 
 
 def ask(
@@ -21,12 +59,16 @@ def ask(
     port: int = 53,
     timeout: float = 2.0,
     recursion: bool = True,
+    randomise_case: bool = False,
 ) -> Message:
     """Send one query and wait for its reply. Anything that isn't the reply to this exact
-    query (another ID, another question, not a reply, not DNS) is ignored, not trusted."""
-    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(name, qtype)])
+    query (another ID, another question, not a reply, not DNS) is ignored, not trusted.
+    With `randomise_case`, the name goes out in 0x20 mixed case and the reply has to echo it;
+    records for that name come back in the caller's spelling."""
+    sent = mixed_case(name) if randomise_case else name
+    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(sent, qtype)])
     deadline = time.monotonic() + timeout
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with random_port_socket() as sock:
         sock.connect((server, port))  # the OS drops datagrams from any other address
         sock.send(query.to_bytes())
         while (left := deadline - time.monotonic()) > 0:
@@ -44,8 +86,39 @@ def ask(
                 and reply.header.id == query.header.id
                 and reply.questions == query.questions
             ):
-                return reply
+                return _in_callers_case(reply, sent, name) if randomise_case else reply
     raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
+
+
+def _in_callers_case(reply: Message, sent: str, name: str) -> Message:
+    """Undo the 0x20 mixing. Servers copy our mixed-case question into their reply, often
+    through compression pointers into names we didn't ask about (a CNAME target, an SOA
+    owner). Trailing labels that match what we sent exactly, case included, came from our
+    question, so they get the caller's spelling back."""
+    sent_labels, caller_labels = sent.split("."), name.split(".")
+
+    def restore(other: str) -> str:
+        labels = other.split(".")
+        same = 0
+        while (
+            same < min(len(labels), len(sent_labels))
+            and labels[-1 - same] == sent_labels[-1 - same]
+        ):
+            same += 1
+        if not same:
+            return other
+        return ".".join(labels[: len(labels) - same] + caller_labels[len(caller_labels) - same :])
+
+    def fix(records: list[Record]) -> list[Record]:
+        return [rename_record(r, restore) for r in records]
+
+    return Message(
+        reply.header,
+        [replace(q, name=name) for q in reply.questions],
+        fix(reply.answers),
+        fix(reply.authorities),
+        fix(reply.additionals),
+    )
 
 
 def fqdn(name: str) -> str:

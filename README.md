@@ -1,9 +1,9 @@
 # dns-server-python
 
 A DNS server written from the raw bytes up, with only the Python standard library. It parses
-and builds packets by hand (RFC 1035) answers authoritatively from a zone file, and forwards
-everything else to upstream resolvers through a TTL cache. Recursive resolving from the root
-servers is next.
+and builds packets by hand (RFC 1035) answers authoritatively from a zone file, and resolves
+everything else either by forwarding to an upstream resolver or recursively from the root
+servers, through a TTL cache.
 
 It started as the [CodeCrafters "Build your own DNS server"](https://app.codecrafters.io/courses/dns-server/overview)
 starter (the first commit is the untouched template) and goes past it, with the attacks on DNS
@@ -19,7 +19,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Name compression when building, truncation (TC) over 512 bytes | done |
 | A small dig-like client | done |
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
-| Recursive resolving from the root | next |
+| Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
 | TCP, rate limiting | planned |
 
 ## Quick start
@@ -30,7 +30,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 170 tests
+uv run pytest                                                 # 191 tests
 ```
 
 ```
@@ -53,6 +53,36 @@ github.com.      60   IN  A      135.235.149.144
 ```
 
 Asked again, it comes from the cache, every TTL counting down to the smallest one's expiry.
+
+Or `--recursive` to ask nobody's resolver and walk down from the root servers itself:
+
+```
+$ uv run python -m app.query www.bbc.co.uk
+;; status: NOERROR, id: 7795, flags: qr rd ra
+;; ANSWER
+www.bbc.co.uk.                28800  IN  CNAME  www.bbc.co.uk.pri.bbc.co.uk.
+www.bbc.co.uk.pri.bbc.co.uk.  300    IN  CNAME  bbc.map.fastly.net.
+bbc.map.fastly.net.           60     IN  A      151.101.140.81
+```
+
+## What a forged reply has to get past
+
+The resolver's upstream queries are where cache poisoning happens, so each one carries
+secrets an attacker who can't see the traffic has to guess, and each reply is checked:
+
+| Check | What it stops |
+|---|---|
+| 16-bit query ID from `secrets` | blind guessing of the ID alone |
+| Source port picked from `secrets` per query | the Kaminsky attack's fixed port |
+| 0x20: the name sent in random mixed case, echoed exactly | adds about a bit per letter |
+| Connected socket | replies from any other address |
+| Bailiwick: glue and answers only for names in the responding server's zone | the classic "additional record" poisoning |
+| Only the question's own CNAME chain is cached | extra records riding along in a real reply |
+| Identical questions share one lookup | parallel queries that multiply a forger's odds |
+| Referrals must go down; 60 queries per question | hostile zones sending us in circles |
+
+Each row has a test with a hostile fake server, on a small internet of fake root, TLD and
+zone servers running on 127.0.0.2 to 127.0.0.7.
 
 `dig @127.0.0.1 -p 2053 docs.example.test` works too. Windows' `nslookup` ignores `-port`
 and never reaches the server, which is why the client exists.
@@ -85,6 +115,7 @@ app/main.py       the UDP loop and the query log
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
+app/resolver.py   recursive resolving from the root
 examples/         an example zone
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 tests/
@@ -93,7 +124,8 @@ tests/
 ## Limitations
 
 - Only UDP for now. A truncated upstream reply is skipped, since there's no TCP to retry on.
-- Forwarding trusts the upstream for the records it keeps: no DNSSEC validation.
+- No DNSSEC validation, in forwarding or recursion.
+- Recursion is IPv4 only and doesn't retry truncated replies over TCP.
 - No DNSSEC, no EDNS(0), no wildcards, no zone transfers.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used
