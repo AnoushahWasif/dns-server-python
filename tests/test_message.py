@@ -159,3 +159,18 @@ def test_random_mutations_of_a_real_reply_never_crash():
             data[rng.randrange(len(data))] = rng.randrange(256)
         with contextlib.suppress(FormatError):
             Message.parse(bytes(data))
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [{"opcode": 16}, {"rcode": 16}, {"z": 8}, {"id": 65536}, {"ancount": -1}],
+)
+def test_header_fields_that_dont_fit_are_refused(fields):
+    with pytest.raises(FormatError):
+        Header(**{"id": 1, **fields}).to_bytes()
+
+
+@pytest.mark.parametrize("ttl", [-1, 2**31, 2**32])
+def test_ttls_out_of_range_are_refused(ttl):
+    with pytest.raises(FormatError):
+        Record("a.b", Type.A, 1, ttl, b"").to_bytes()
