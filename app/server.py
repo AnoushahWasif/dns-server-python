@@ -54,6 +54,21 @@ def fit(reply: Message, limit: int = UDP_LIMIT) -> bytes:
     return Message(replace(reply.header, tc=True), reply.questions).to_bytes()
 
 
+def truncated_reply(packet: bytes) -> bytes | None:
+    """An empty reply with TC set, for a client over its rate limit: a real client retries
+    over TCP, a spoofed victim gets one small packet. None if the packet isn't a query."""
+    try:
+        query = Message.parse(packet)
+    except FormatError:
+        return None
+    if query.header.qr:
+        return None
+    h = query.header
+    return Message(
+        Header(id=h.id, qr=True, opcode=h.opcode, tc=True, rd=h.rd), query.questions
+    ).to_bytes()
+
+
 def handle(
     packet: bytes,
     zone: Zone | None = None,
