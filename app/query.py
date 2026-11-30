@@ -12,7 +12,17 @@ import sys
 import time
 from dataclasses import replace
 
-from app.message import FormatError, Header, Message, Question, Rcode, Record, Type, decode_name
+from app.message import (
+    FormatError,
+    Header,
+    Message,
+    Question,
+    Rcode,
+    Record,
+    Type,
+    decode_name,
+    rename_record,
+)
 
 
 def mixed_case(name: str) -> str:
@@ -76,8 +86,26 @@ def ask(
 
 
 def _in_callers_case(reply: Message, sent: str, name: str) -> Message:
+    """Undo the 0x20 mixing. Servers copy our mixed-case question into their reply, often
+    through compression pointers into names we didn't ask about (a CNAME target, an SOA
+    owner). Trailing labels that match what we sent exactly, case included, came from our
+    question, so they get the caller's spelling back."""
+    sent_labels, caller_labels = sent.split("."), name.split(".")
+
+    def restore(other: str) -> str:
+        labels = other.split(".")
+        same = 0
+        while (
+            same < min(len(labels), len(sent_labels))
+            and labels[-1 - same] == sent_labels[-1 - same]
+        ):
+            same += 1
+        if not same:
+            return other
+        return ".".join(labels[: len(labels) - same] + caller_labels[len(caller_labels) - same :])
+
     def fix(records: list[Record]) -> list[Record]:
-        return [replace(r, name=name) if r.name.lower() == sent.lower() else r for r in records]
+        return [rename_record(r, restore) for r in records]
 
     return Message(
         reply.header,
