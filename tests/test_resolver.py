@@ -3,6 +3,7 @@ own 127.0.0.x address and the same port, answering from real zone files."""
 
 import socket
 import threading
+from dataclasses import replace
 
 import pytest
 
@@ -206,3 +207,18 @@ def test_upstream_queries_go_out_without_rd_and_in_mixed_case(net):
     net.resolver().resolve(Question("www.example.test"))
     (query,) = net.servers["127.0.0.4"].queries
     assert not query.header.rd and query.questions[0].name.lower() == "www.example.test"
+
+
+def test_a_truncated_answer_is_fetched_again_over_tcp(net):
+    origin, text = ZONES["127.0.0.4"]
+    whole = authoritative(parse(text, origin))
+
+    def truncated(query):
+        reply = whole(query)
+        return Message(replace(reply.header, tc=True), reply.questions)
+
+    net.replace("127.0.0.4", truncated)
+    net.servers["127.0.0.4"].serve_tcp(whole)
+    answer = net.resolver().resolve(Question("www.example.test"))
+    assert addresses(answer) == ["192.0.2.10"]
+    assert len(net.servers["127.0.0.4"].tcp_queries) == 1

@@ -20,7 +20,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | A small dig-like client | done |
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
-| TCP, rate limiting | planned |
+| TCP (RFC 7766) with connection limits; truncated upstream replies refetched over TCP | done |
+| Per-client rate limiting | next |
 
 ## Quick start
 
@@ -30,7 +31,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 191 tests
+uv run pytest                                                 # 208 tests
 ```
 
 ```
@@ -84,6 +85,18 @@ secrets an attacker who can't see the traffic has to guess, and each reply is ch
 Each row has a test with a hostile fake server, on a small internet of fake root, TLD and
 zone servers running on 127.0.0.2 to 127.0.0.7.
 
+An answer too big for UDP comes back truncated, and whole over TCP:
+
+```
+$ uv run python -m app.query google.com TXT
+;; status: NOERROR, id: 14636, flags: qr tc rd ra
+$ uv run python -m app.query google.com TXT --tcp
+;; status: NOERROR, id: 11777, flags: qr rd ra
+;; ANSWER
+google.com.  299  IN  TXT  "google-site-verification=wD8N7i1JTNTkezJ49swvWW48f8_9xveREV4oB-0Hf5o"
+...
+```
+
 `dig @127.0.0.1 -p 2053 docs.example.test` works too. Windows' `nslookup` ignores `-port`
 and never reaches the server, which is why the client exists.
 
@@ -111,7 +124,8 @@ crash it or hang it:
 app/message.py    the wire format: parse and build
 app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
-app/main.py       the UDP loop and the query log
+app/main.py       UDP and TCP listeners and the query log
+app/tcp.py        TCP framing with a deadline per message
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
@@ -123,9 +137,8 @@ tests/
 
 ## Limitations
 
-- Only UDP for now. A truncated upstream reply is skipped, since there's no TCP to retry on.
 - No DNSSEC validation, in forwarding or recursion.
-- Recursion is IPv4 only and doesn't retry truncated replies over TCP.
+- Recursion is IPv4 only.
 - No DNSSEC, no EDNS(0), no wildcards, no zone transfers.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used

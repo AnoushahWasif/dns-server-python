@@ -2,7 +2,7 @@
 
 from app.cache import Cache
 from app.message import Class, Question, Rcode, Record, Type, decode_name
-from app.query import ask
+from app.query import ask_untruncated
 from app.zone import MAX_CHAIN, Answer, within
 
 
@@ -50,11 +50,11 @@ class Forwarder:
             return cached
         for host, port in self.upstreams:
             try:
-                reply = ask(question.name, question.type, host, port, self.timeout)
+                reply = ask_untruncated(question.name, question.type, host, port, self.timeout)
             except OSError:
                 continue  # silent or unreachable: the next upstream
             if reply.header.tc or reply.header.rcode not in (Rcode.NOERROR, Rcode.NXDOMAIN):
-                continue  # truncated (no TCP yet), SERVFAIL, REFUSED: the next upstream
+                continue  # still truncated, SERVFAIL, REFUSED: the next upstream
             answers = on_the_chain(question, reply.answers)
             final = decode_name(answers[-1].data, 0)[0] if _ends_in_cname(answers) else None
             negative = covering_soa(final or question.name, reply.authorities)

@@ -115,7 +115,7 @@ def test_the_loop_survives_resets_and_failed_sends(monkeypatch):
     fake = FlakySocket()
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
     with pytest.raises(KeyboardInterrupt):
-        serve("127.0.0.1", 2053)
+        serve("127.0.0.1", 2053, tcp=False)
     assert len(fake.calls) == 2  # the second reply went out after the first one failed
 
 
@@ -173,7 +173,7 @@ def test_each_query_gets_one_log_line(monkeypatch, caplog):
     fake = FlakySocket()
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
     with caplog.at_level("INFO", logger="dns"), pytest.raises(KeyboardInterrupt):
-        serve("127.0.0.1", 2053, ZONE)
+        serve("127.0.0.1", 2053, ZONE, tcp=False)
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("10.0.0.9")]
     assert lines == ["10.0.0.9 example.com A REFUSED"] * 2
 
@@ -238,7 +238,7 @@ def test_a_flood_is_shed_not_queued(monkeypatch, caplog):
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
     monkeypatch.setattr("app.main.handle", slow_handle)
     with caplog.at_level("WARNING", logger="dns"), pytest.raises(KeyboardInterrupt):
-        serve("127.0.0.1", 2053, workers=1)
+        serve("127.0.0.1", 2053, workers=1, tcp=False)
     assert len(handled) == 4
     assert sum("busy" in r.getMessage() for r in caplog.records) == 6
 
