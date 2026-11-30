@@ -99,6 +99,26 @@ def ask(
     raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
 
 
+def ask_untruncated(
+    name: str,
+    qtype: int,
+    server: str,
+    port: int = 53,
+    timeout: float = 2.0,
+    recursion: bool = True,
+    randomise_case: bool = False,
+) -> Message:
+    """Ask over UDP; if the reply is truncated, ask the same server again over TCP, where it
+    can send the whole answer. A broken TCP reply is an OSError like any other failure."""
+    reply = ask(name, qtype, server, port, timeout, recursion, randomise_case)
+    if not reply.header.tc:
+        return reply
+    try:
+        return ask(name, qtype, server, port, timeout, recursion, randomise_case, tcp=True)
+    except FormatError as error:
+        raise ConnectionError(f"unreadable tcp reply from {server}:{port}: {error}") from None
+
+
 def _is_reply_to(reply: Message, query: Message) -> bool:
     return (
         reply.header.qr
