@@ -125,3 +125,27 @@ def test_bad_zone_files_fail_with_a_reason(text, problem):
 def test_records_are_not_duplicated():
     zone = parse("$TTL 60\n@ IN A 192.0.2.1\n@ IN A 192.0.2.1\n", "dup.test")
     assert len(zone.lookup("dup.test", Type.A).answers) == 1
+
+
+DELEGATING = parse(
+    "$TTL 60\n"
+    "@ IN NS ns1\n"
+    "ns1 IN A 192.0.2.53\n"
+    "shop IN NS ns.shop\n"
+    "shop IN NS ns.elsewhere.test.\n"
+    "ns.shop IN A 192.0.2.80\n"
+    "www IN A 192.0.2.1\n",
+    "parent.test",
+)
+
+
+def test_names_below_a_cut_are_delegated_with_glue():
+    ns, glue = DELEGATING.delegation("www.shop.parent.test")
+    assert {r.name for r in ns} == {"shop.parent.test"} and len(ns) == 2
+    assert [(r.name, r.data) for r in glue] == [("ns.shop.parent.test", bytes([192, 0, 2, 80]))]
+    assert DELEGATING.delegation("shop.parent.test") is not None
+
+
+def test_the_apex_and_names_beside_the_cut_are_not_delegated():
+    assert DELEGATING.delegation("parent.test") is None
+    assert DELEGATING.delegation("www.parent.test") is None

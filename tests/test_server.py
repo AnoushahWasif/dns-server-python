@@ -255,3 +255,12 @@ def test_upstreams_are_ipv4_with_an_optional_port(text, expected):
 def test_upstream_hostnames_and_junk_are_refused(text):
     with pytest.raises(argparse.ArgumentTypeError):
         upstream(text)
+
+
+def test_a_name_below_a_zone_cut_gets_a_referral():
+    child = parse("$TTL 60\nshop IN NS ns.shop\nns.shop IN A 192.0.2.80\n", "parent.test")
+    query = Message(Header(id=21), [Question("www.shop.parent.test")]).to_bytes()
+    reply = Message.parse(handle(query, child))
+    assert reply.header.rcode == Rcode.NOERROR and not reply.header.aa and reply.answers == []
+    assert [r.type for r in reply.authorities] == [Type.NS]
+    assert [r.name for r in reply.additionals] == ["ns.shop.parent.test"]
