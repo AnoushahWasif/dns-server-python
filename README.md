@@ -27,7 +27,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main            # listens on 127.0.0.1:2053/udp
 dig @127.0.0.1 -p 2053 example.com   # in another terminal
-uv run pytest                        # 66 tests
+uv run pytest                        # 67 tests
 ```
 
 ## What the parser refuses
