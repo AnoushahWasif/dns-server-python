@@ -16,7 +16,10 @@ code that can be read in an afternoon.
 | Module | Job |
 |---|---|
 | `app/message.py` | The wire format: header, question, resource record, names with compression. Parse and build. Every malformed input becomes a `FormatError`. |
-| `app/main.py` | The UDP server on port 2053. |
+| `app/zone.py` | A zone read from a master file, and authoritative lookups in it. |
+| `app/server.py` | One query packet in, one reply packet out (or nothing). |
+| `app/main.py` | The UDP loop on port 2053, and the query log. |
+| `app/query.py` | A small dig-like client; the resolver will reuse its `ask`. |
 | later: `app/resolver.py` | Forwarding and recursive resolving, with the cache. |
 
 ## Data flow
@@ -48,6 +51,23 @@ flowchart LR
    only ever refers to a name written earlier. No jump counter needed.
 4. **The `app/` package and port 2053 stay** from the starter, so the CodeCrafters tester can
    still run it.
+5. **Names inside RDATA are expanded when a record is parsed** (CNAME, NS, PTR, MX, SOA).
+   Real servers compress them against the whole packet, so raw RDATA would be unreadable once
+   the record leaves it. Types not on that list are kept byte for byte (RFC 3597).
+6. **Compression keys on the exact case.** Resolvers randomise the case of their queries
+   (0x20 encoding) and may check it comes back, so a name is only pointed at a same-case copy.
+7. **A reply too long for UDP is sent as the question alone with TC set**, never as a partial
+   answer that a resolver might cache as if it were complete.
+8. **ANY gets NOTIMP** (RFC 8482 lets servers decline it). A tiny query with a huge reply is
+   the textbook amplification attack.
+9. **The zone file format is a strict subset of RFC 1035's**: what isn't supported
+   (parentheses, `$INCLUDE`, wildcards, other classes) fails with the line number instead of
+   being half-read. A CNAME must be alone at its name, and the only SOA is at the origin.
+10. **Empty non-terminals answer NODATA, not NXDOMAIN.** With only `a.deep.path` in the zone,
+    `deep.path` still exists. Answering NXDOMAIN there would tell resolvers that use
+    aggressive negative caching (RFC 8020) that everything below it is gone too.
+11. **A negative answer's SOA carries min(SOA TTL, MINIMUM) as its TTL** (RFC 2308), which is
+    how long resolvers may remember "no such name".
 
 ## Threat model (STRIDE)
 
@@ -64,3 +84,5 @@ flowchart LR
 
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
 - No EDNS(0), so UDP replies stay at the classic 512-byte limit.
+- No wildcards, and no TCP yet: a truncated reply tells the client to retry over TCP, which
+  this server can't take until a later day.
