@@ -163,14 +163,41 @@ def decode_name(data: bytes, offset: int) -> tuple[str, int]:
         pos = end
 
 
+class NameCompressor:
+    """Writes names for one message, replacing any suffix already written with a pointer to it.
+
+    Keyed on the exact case: resolvers randomise the case of their queries (0x20 encoding) and
+    may check it comes back unchanged, so a name is only ever pointed at a same-case copy."""
+
+    def __init__(self) -> None:
+        self.offsets: dict[str, int] = {}
+
+    def encode(self, name: str, at: int) -> bytes:
+        """`name` as it should be written at offset `at` in the message."""
+        full = encode_name(name)  # checks the lengths, and the uncompressed form is the fallback
+        if full == b"\x00":
+            return full
+        labels = name.rstrip(".").split(".")
+        out = bytearray()
+        for i in range(len(labels)):
+            suffix = ".".join(labels[i:])
+            if suffix in self.offsets:
+                return bytes(out) + struct.pack("!H", 0xC000 | self.offsets[suffix])
+            if at + len(out) < 0x4000:  # a pointer only has 14 bits
+                self.offsets[suffix] = at + len(out)
+            out += bytes([len(labels[i])]) + labels[i].encode("ascii")
+        return bytes(out) + b"\x00"
+
+
 @dataclass(frozen=True)
 class Question:
     name: str
     type: int = Type.A
     cls: int = Class.IN
 
-    def to_bytes(self) -> bytes:
-        return encode_name(self.name) + struct.pack("!2H", self.type, self.cls)
+    def to_bytes(self, names: NameCompressor | None = None, at: int = 0) -> bytes:
+        name = names.encode(self.name, at) if names else encode_name(self.name)
+        return name + struct.pack("!2H", self.type, self.cls)
 
     @classmethod
     def parse(cls, data: bytes, offset: int) -> tuple["Question", int]:
@@ -189,7 +216,7 @@ class Record:
     ttl: int
     data: bytes  # RDATA as it was on the wire
 
-    def to_bytes(self) -> bytes:
+    def to_bytes(self, names: NameCompressor | None = None, at: int = 0) -> bytes:
         if len(self.data) > 0xFFFF:
             raise FormatError("RDATA longer than 65535 bytes")
         if not 0 <= self.ttl <= 0x7FFFFFFF:  # RFC 2181: the top bit is never set
@@ -197,7 +224,8 @@ class Record:
         if not (0 <= self.type <= 0xFFFF and 0 <= self.cls <= 0xFFFF):
             raise FormatError("type or class doesn't fit in 16 bits")
         fixed = struct.pack("!2HIH", self.type, self.cls, self.ttl, len(self.data))
-        return encode_name(self.name) + fixed + self.data
+        name = names.encode(self.name, at) if names else encode_name(self.name)
+        return name + fixed + self.data
 
     @classmethod
     def parse(cls, data: bytes, offset: int) -> tuple["Record", int]:
@@ -228,10 +256,11 @@ class Message:
             nscount=len(self.authorities),
             arcount=len(self.additionals),
         )
-        parts = [header.to_bytes()]
-        parts += [q.to_bytes() for q in self.questions]
-        parts += [r.to_bytes() for r in (*self.answers, *self.authorities, *self.additionals)]
-        return b"".join(parts)
+        out = bytearray(header.to_bytes())
+        names = NameCompressor()
+        for part in (*self.questions, *self.answers, *self.authorities, *self.additionals):
+            out += part.to_bytes(names, len(out))
+        return bytes(out)
 
     @classmethod
     def parse(cls, data: bytes) -> "Message":
