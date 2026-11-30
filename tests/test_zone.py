@@ -55,6 +55,13 @@ def test_nxdomain_and_nodata_are_different():
     assert [r.type for r in missing.authorities] == [Type.SOA]  # for negative caching
 
 
+def test_the_negative_answer_ttl_is_the_soa_minimum_when_smaller():
+    (soa,) = EXAMPLE.lookup("nope.example.test", Type.A).authorities
+    assert soa.ttl == 60  # SOA TTL 300, MINIMUM 60
+    zone = parse("$TTL 30\n@ IN SOA ns h 1 2 3 4 600\n", "short.test")
+    assert zone.lookup("x.short.test", Type.A).authorities[0].ttl == 30
+
+
 def test_an_empty_non_terminal_is_nodata_not_nxdomain():
     assert EXAMPLE.lookup("deep.path.example.test", Type.A).rcode == Rcode.NOERROR
     assert EXAMPLE.lookup("path.example.test", Type.A).rcode == Rcode.NOERROR
