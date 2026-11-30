@@ -18,7 +18,8 @@ code that can be read in an afternoon.
 | `app/message.py` | The wire format: header, question, resource record, names with compression. Parse and build. Every malformed input becomes a `FormatError`. |
 | `app/zone.py` | A zone read from a master file, and authoritative lookups in it. |
 | `app/server.py` | One query packet in, one reply packet out (or nothing). |
-| `app/main.py` | The UDP loop on port 2053, and the query log. |
+| `app/main.py` | UDP and TCP on port 2053, and the query log. |
+| `app/tcp.py` | DNS over TCP framing (RFC 7766), with a deadline per message. |
 | `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
 | `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
 | `app/forwarder.py` | Names outside the zone, asked of upstream resolvers; only the question's chain is kept. |
@@ -106,6 +107,13 @@ flowchart LR
 22. **An authoritative zone hands names below a cut to the child with a referral**, as real
     servers do, not NXDOMAIN.
 
+23. **TCP is served alongside UDP, with three limits**: at most 64 open connections (new ones
+    past that are closed at once), 10 seconds idle between messages, and a deadline for each
+    whole message rather than for each read, so a client dribbling a byte every few seconds
+    (slowloris) still gets cut off.
+24. **A truncated upstream reply is fetched again from the same server over TCP**, in both
+    the forwarder and the resolver. Over TCP the server's own replies are never truncated.
+
 ## Threat model (STRIDE)
 
 | Threat | Where | Response |
@@ -120,8 +128,6 @@ flowchart LR
 ## Limitations
 
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
-- The resolver asks over IPv4 only, and skips truncated replies instead of retrying over TCP,
-  so a name whose servers are IPv6-only or whose answer needs TCP comes back SERVFAIL.
+- The resolver asks over IPv4 only, so a name whose servers are IPv6-only comes back SERVFAIL.
 - No EDNS(0), so UDP replies stay at the classic 512-byte limit.
-- No wildcards, and no TCP yet: a truncated reply tells the client to retry over TCP, which
-  this server can't take until a later day.
+- No wildcards.
