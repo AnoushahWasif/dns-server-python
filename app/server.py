@@ -1,17 +1,39 @@
 """Turn one query packet into one reply packet (or into silence)."""
 
+import ipaddress
 import struct
 from dataclasses import replace
 
-from app.message import Class, FormatError, Header, Message, Rcode, Type
+from app.forwarder import Forwarder
+from app.message import Class, FormatError, Header, Message, Question, Rcode, Record, Type
 from app.zone import Zone
 
 QUERY = 0  # the only opcode served; IQUERY, STATUS, NOTIFY and UPDATE get NOTIMP
 UDP_LIMIT = 512  # without EDNS(0), a UDP reply may not be longer (RFC 1035 4.2.1)
+LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
+
+Networks = tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
 
 
-def error_reply(query: Header, rcode: Rcode, message: Message | None = None) -> bytes:
-    header = Header(id=query.id, qr=True, opcode=query.opcode, rd=query.rd, rcode=rcode)
+def allowed(client: str, networks: Networks) -> bool:
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return False
+    return any(address in network for network in networks)
+
+
+def as_asked(question: Question, records: list[Record]) -> list[Record]:
+    """Records for the name asked carry the client's spelling (a cached copy may have come
+    from a query with different case, and 0x20-checking resolvers compare it)."""
+    asked = question.name.lower()
+    return [replace(r, name=question.name) if r.name.lower() == asked else r for r in records]
+
+
+def error_reply(
+    query: Header, rcode: Rcode, message: Message | None = None, ra: bool = False
+) -> bytes:
+    header = Header(id=query.id, qr=True, opcode=query.opcode, rd=query.rd, ra=ra, rcode=rcode)
     return Message(header, message.questions if message else []).to_bytes()
 
 
@@ -24,8 +46,16 @@ def fit_udp(reply: Message) -> bytes:
     return Message(replace(reply.header, tc=True), reply.questions).to_bytes()
 
 
-def handle(packet: bytes, zone: Zone | None = None) -> bytes | None:
-    """The reply to send, or None to send nothing."""
+def handle(
+    packet: bytes,
+    zone: Zone | None = None,
+    forwarder: Forwarder | None = None,
+    client: str = "127.0.0.1",
+    allow: Networks = LOOPBACK,
+) -> bytes | None:
+    """The reply to send, or None to send nothing. Names in the zone are answered for anyone;
+    everything else is forwarded only for clients in `allow`, since an open resolver is a
+    tool for amplification attacks on third parties."""
     if len(packet) < 2:
         return None  # not even an ID to answer to
     try:
@@ -44,14 +74,22 @@ def handle(packet: bytes, zone: Zone | None = None) -> bytes | None:
     if len(message.questions) != 1:
         return error_reply(header, Rcode.FORMERR)  # in practice nobody sends more than one
     (question,) = message.questions
+    recursion = forwarder is not None and allowed(client, allow)
     if question.type == Type.ANY:
         # RFC 8482 lets servers decline ANY; a tiny query with a huge reply is the classic
         # amplification attack.
-        return error_reply(header, Rcode.NOTIMP, message)
-    if question.cls != Class.IN or zone is None or not zone.contains(question.name):
-        return error_reply(header, Rcode.REFUSED, message)  # not ours, and no recursion yet
-    found = zone.lookup(question.name, question.type)
-    reply_header = Header(
-        id=header.id, qr=True, aa=True, rd=header.rd, rcode=found.rcode, opcode=header.opcode
-    )
-    return fit_udp(Message(reply_header, message.questions, found.answers, found.authorities))
+        return error_reply(header, Rcode.NOTIMP, message, recursion)
+    if question.cls != Class.IN:
+        return error_reply(header, Rcode.REFUSED, message, recursion)
+    reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
+    if zone is not None and zone.contains(question.name):
+        found = zone.lookup(question.name, question.type)
+        reply_header = replace(reply_header, aa=True, rcode=found.rcode)
+        answers = found.answers
+    elif recursion and header.rd:
+        found = forwarder.resolve(question)
+        reply_header = replace(reply_header, rcode=found.rcode)
+        answers = as_asked(question, found.answers)
+    else:
+        return error_reply(header, Rcode.REFUSED, message, recursion)
+    return fit_udp(Message(reply_header, message.questions, answers, found.authorities))
