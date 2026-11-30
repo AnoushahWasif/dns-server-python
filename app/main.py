@@ -1,11 +1,15 @@
 import argparse
+import ipaddress
 import logging
 import socket
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from app.forwarder import Forwarder
 from app.message import FormatError, Message, Rcode, Type
-from app.server import handle
+from app.server import LOOPBACK, Networks, handle
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
@@ -25,29 +29,61 @@ def describe(reply: bytes) -> str:
     return f"{question.name} {qtype} {rcode}" + (" TC" if message.header.tc else "")
 
 
-def serve(host: str, port: int, zone: Zone | None = None) -> None:
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+def serve(
+    host: str,
+    port: int,
+    zone: Zone | None = None,
+    forwarder: Forwarder | None = None,
+    allow: Networks = LOOPBACK,
+    workers: int = 16,
+) -> None:
+    """Each query runs on a worker thread, so one slow upstream doesn't hold up everyone else.
+    At most `workers * 4` queries wait at once; past that, packets are dropped rather than
+    queued without limit (a flood should cost the flooder, not our memory)."""
+    slots = threading.BoundedSemaphore(workers * 4)
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
+        ThreadPoolExecutor(max_workers=workers) as pool,
+    ):
         sock.bind((host, port))
         log.info("listening on %s:%d/udp", host, port)
+
+        def answer(packet: bytes, client: tuple[str, int]) -> None:
+            try:
+                reply = handle(packet, zone, forwarder, client[0], allow)
+                if reply is None:
+                    log.info("%s dropped (not a query)", client[0])
+                    return
+                log.info("%s %s", client[0], describe(reply))
+                sock.sendto(reply, client)
+            except OSError as error:  # an unreachable client is its problem, not ours
+                log.warning("couldn't reply to %s: %s", client[0], error)
+            except Exception:  # one bad packet must never stop the server
+                log.exception("failed on a packet from %s", client[0])
+            finally:
+                slots.release()
+
         while True:
             try:
                 packet, client = sock.recvfrom(512)
             except ConnectionResetError:
                 # Windows reports an earlier reply's "port unreachable" here; nothing to do.
                 continue
-            try:
-                reply = handle(packet, zone)
-            except Exception:  # one bad packet must never stop the server
-                log.exception("failed on a packet from %s", client[0])
+            if not slots.acquire(blocking=False):
+                log.warning("busy: dropped a packet from %s", client[0])
                 continue
-            if reply is None:
-                log.info("%s dropped (not a query)", client[0])
-                continue
-            log.info("%s %s", client[0], describe(reply))
-            try:
-                sock.sendto(reply, client)
-            except OSError as error:  # an unreachable client is its problem, not ours
-                log.warning("couldn't reply to %s: %s", client[0], error)
+            pool.submit(answer, packet, client)
+
+
+def upstream(text: str) -> tuple[str, int]:
+    """An upstream as an IPv4 address with an optional port. Not a hostname: looking up the
+    upstream's own name would need the DNS we're providing."""
+    host, _, port = text.partition(":")
+    try:
+        ipaddress.IPv4Address(host)
+        return host, int(port or 53)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't an IPv4 address[:port]") from None
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -57,6 +93,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=2053)
     parser.add_argument("--zone", type=Path, help="a zone file to answer from")
     parser.add_argument("--origin", default=".", help="origin if the file has no $ORIGIN")
+    parser.add_argument(
+        "--forward", type=upstream, action="append", default=[], help="upstream resolver"
+    )
+    parser.add_argument(
+        "--allow",
+        type=ipaddress.ip_network,
+        action="append",
+        help="network allowed to use recursion (default: loopback only)",
+    )
+    parser.add_argument("--workers", type=int, default=16)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     zone = None
@@ -66,7 +112,11 @@ def main(argv: list[str] | None = None) -> None:
         except (OSError, ZoneError) as error:
             sys.exit(f"can't load {args.zone}: {error}")
         log.info("answering for %s from %s", zone.origin, args.zone)
-    serve(args.host, args.port, zone)
+    forwarder = Forwarder(args.forward) if args.forward else None
+    allow = tuple(args.allow) if args.allow else LOOPBACK
+    if forwarder:
+        log.info("forwarding to %s for %s", args.forward, ", ".join(map(str, allow)))
+    serve(args.host, args.port, zone, forwarder, allow, args.workers)
 
 
 if __name__ == "__main__":
