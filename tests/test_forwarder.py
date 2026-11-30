@@ -88,3 +88,17 @@ def test_asking_for_the_cname_itself_stops_at_it():
 def test_at_least_one_upstream_is_required():
     with pytest.raises(ValueError):
         Forwarder([])
+
+
+def test_a_truncated_reply_is_asked_again_over_tcp(upstreams):
+    big = upstreams(answering(tc=True), tcp=answering(a("example.com")))
+    answer = Forwarder([big.address]).resolve(Question("example.com"))
+    assert answer.answers == [a("example.com")]
+    assert len(big.queries) == 1 and len(big.tcp_queries) == 1
+
+
+def test_truncated_with_no_tcp_moves_on_to_the_next_upstream(upstreams):
+    no_tcp = upstreams(answering(tc=True))
+    good = upstreams(answering(a("example.com")))
+    answer = Forwarder([no_tcp.address, good.address], timeout=0.3).resolve(Question("example.com"))
+    assert answer.rcode == Rcode.NOERROR and len(good.queries) == 1
