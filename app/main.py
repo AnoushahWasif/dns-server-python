@@ -1,13 +1,16 @@
 import argparse
 import logging
 import socket
+import sys
+from pathlib import Path
 
 from app.server import handle
+from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
 
 
-def serve(host: str, port: int) -> None:
+def serve(host: str, port: int, zone: Zone | None = None) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         sock.bind((host, port))
         log.info("listening on %s:%d/udp", host, port)
@@ -18,7 +21,7 @@ def serve(host: str, port: int) -> None:
                 # Windows reports an earlier reply's "port unreachable" here; nothing to do.
                 continue
             try:
-                reply = handle(packet)
+                reply = handle(packet, zone)
             except Exception:  # one bad packet must never stop the server
                 log.exception("failed on a packet from %s", client[0])
                 continue
@@ -35,9 +38,18 @@ def main(argv: list[str] | None = None) -> None:
     # Loopback by default: a DNS server open to the internet is an amplification tool.
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2053)
+    parser.add_argument("--zone", type=Path, help="a zone file to answer from")
+    parser.add_argument("--origin", default=".", help="origin if the file has no $ORIGIN")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    serve(args.host, args.port)
+    zone = None
+    if args.zone:
+        try:
+            zone = load(args.zone, args.origin)
+        except (OSError, ZoneError) as error:
+            sys.exit(f"can't load {args.zone}: {error}")
+        log.info("answering for %s from %s", zone.origin, args.zone)
+    serve(args.host, args.port, zone)
 
 
 if __name__ == "__main__":
