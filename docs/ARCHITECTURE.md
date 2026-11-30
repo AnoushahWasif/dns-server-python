@@ -20,6 +20,7 @@ code that can be read in an afternoon.
 | `app/server.py` | One query packet in, one reply packet out (or nothing). |
 | `app/main.py` | UDP and TCP on port 2053, and the query log. |
 | `app/tcp.py` | DNS over TCP framing (RFC 7766), with a deadline per message. |
+| `app/ratelimit.py` | Response rate limiting for UDP, per client network. |
 | `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
 | `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
 | `app/forwarder.py` | Names outside the zone, asked of upstream resolvers; only the question's chain is kept. |
@@ -114,6 +115,17 @@ flowchart LR
 24. **A truncated upstream reply is fetched again from the same server over TCP**, in both
     the forwarder and the resolver. Over TCP the server's own replies are never truncated.
 
+25. **Glue lives in its own cache** and is used only to find nameservers. A client asking for
+    a nameserver's address gets that zone's own answer, never the parent's glue, which ranks
+    lower (RFC 2181 5.4.1).
+26. **UDP replies are rate limited per client network** (/24, /56), since a spoofed flood
+    rotates source addresses: 20 a second with bursts of 40 by default. Over the limit, every
+    second reply "slips" out as an empty truncated reply (a real client retries over TCP,
+    which can't be spoofed) and the rest are dropped. A burst of 200 queries from one client
+    got 41 answers, 78 truncated replies and 81 drops. TCP isn't rate limited.
+27. **Rate limiting is summed up in the log every 10 seconds**, never a line per dropped
+    packet: under a flood, per-packet logging would be a second flood, onto the disk.
+
 ## Threat model (STRIDE)
 
 | Threat | Where | Response |
@@ -122,7 +134,7 @@ flowchart LR
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
 | **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
-| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15). Planned: per-client rate limit. |
+| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), per-network response rate limiting with slip (decision 26). |
 | **Elevation of privilege** | process | Unprivileged port 2053 by default, so it never needs root. |
 
 ## Limitations
