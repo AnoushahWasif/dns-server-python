@@ -1,11 +1,13 @@
 import socket
 import threading
+from pathlib import Path
 
 import pytest
 
 from app.main import serve
-from app.message import Header, Message, Question, Rcode
+from app.message import Header, Message, Question, Rcode, Type
 from app.server import handle
+from app.zone import load, parse
 
 QUERY = Message(Header(id=0x1234, rd=True), [Question("example.com")]).to_bytes()
 
@@ -111,3 +113,53 @@ def test_the_loop_survives_resets_and_failed_sends(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         serve("127.0.0.1", 2053)
     assert len(fake.calls) == 2  # the second reply went out after the first one failed
+
+
+ZONE = load(Path(__file__).parent.parent / "examples" / "example.test.zone")
+
+
+def ask(name: str, qtype: int = Type.A, qclass: int = 1) -> Message:
+    query = Message(Header(id=9, rd=True), [Question(name, qtype, qclass)]).to_bytes()
+    reply = handle(query, ZONE)
+    assert reply is not None and len(reply) <= 512
+    return Message.parse(reply)
+
+
+def test_a_name_in_the_zone_gets_an_authoritative_answer():
+    reply = ask("www.example.test")
+    assert reply.header.aa and reply.header.rcode == Rcode.NOERROR and reply.header.rd
+    assert [r.type for r in reply.answers] == [Type.CNAME, Type.A]
+
+
+def test_the_question_comes_back_in_the_case_it_was_asked():
+    reply = ask("WwW.eXample.TEST")
+    assert reply.questions[0].name == "WwW.eXample.TEST"
+    assert reply.answers[0].name == "WwW.eXample.TEST"
+
+
+def test_a_missing_name_is_nxdomain_with_the_soa():
+    reply = ask("missing.example.test")
+    assert reply.header.aa and reply.header.rcode == Rcode.NXDOMAIN
+    assert [r.type for r in reply.authorities] == [Type.SOA]
+
+
+def test_names_outside_the_zone_are_refused_without_aa():
+    reply = ask("example.com")
+    assert reply.header.rcode == Rcode.REFUSED and not reply.header.aa
+
+
+def test_any_is_declined():
+    assert ask("example.test", Type.ANY).header.rcode == Rcode.NOTIMP
+
+
+def test_other_classes_are_refused():
+    assert ask("example.test", Type.A, qclass=3).header.rcode == Rcode.REFUSED  # CHAOS
+
+
+def test_a_reply_too_big_for_udp_is_truncated_not_cut():
+    big = parse(
+        "$TTL 60\n" + "".join(f'@ IN TXT "{i:03d}{"x" * 200}"\n' for i in range(5)), "big.test"
+    )
+    query = Message(Header(id=5), [Question("big.test", Type.TXT)]).to_bytes()
+    reply = Message.parse(handle(query, big))
+    assert reply.header.tc and reply.answers == [] and reply.questions[0].name == "big.test"
