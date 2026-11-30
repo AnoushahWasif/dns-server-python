@@ -211,3 +211,52 @@ def test_names_past_the_pointer_range_are_written_in_full():
     names = NameCompressor()
     names.encode("far.example", 0x4000)
     assert names.encode("far.example", 0x5000) == encode_name("far.example")
+
+
+def real_reply(rtype: int, rdata: bytes) -> bytes:
+    """A reply shaped like real servers send: the question's name at offset 12, the answer's
+    owner a pointer to it, and RDATA free to point into the question too."""
+    header = Header(id=1, qr=True, qdcount=1, ancount=1).to_bytes()
+    question = encode_name("www.example.com") + struct.pack("!2H", rtype, 1)
+    answer = b"\xc0\x0c" + struct.pack("!2HIH", rtype, 1, 300, len(rdata)) + rdata
+    return header + question + answer
+
+
+EXAMPLE_COM = b"\xc0\x10"  # offset 16: "example.com" inside the question's "www.example.com"
+
+
+def test_compressed_names_inside_rdata_are_written_out():
+    (cname,) = Message.parse(real_reply(Type.CNAME, b"\x03cdn" + EXAMPLE_COM)).answers
+    assert cname.data == encode_name("cdn.example.com")
+    (mx,) = Message.parse(real_reply(Type.MX, b"\x00\x0a\x04mail" + EXAMPLE_COM)).answers
+    assert mx.data == b"\x00\x0a" + encode_name("mail.example.com")
+    soa_rdata = b"\x03ns1" + EXAMPLE_COM + b"\x05admin" + EXAMPLE_COM + bytes(range(20))
+    (soa,) = Message.parse(real_reply(Type.SOA, soa_rdata)).answers
+    assert soa.data == encode_name("ns1.example.com") + encode_name("admin.example.com") + bytes(
+        range(20)
+    )
+
+
+def test_unknown_types_keep_their_rdata_untouched():
+    (record,) = Message.parse(real_reply(99, b"\xc0\x10")).answers
+    assert record.data == b"\xc0\x10"  # RFC 3597: never decompress what you don't know
+
+
+@pytest.mark.parametrize(
+    "rtype, rdata",
+    [
+        (Type.CNAME, b"\x03cdn" + EXAMPLE_COM + b"\x00"),  # a byte left over
+        (Type.MX, b"\x00"),  # preference cut short
+        (Type.SOA, b"\x03ns1" + EXAMPLE_COM + EXAMPLE_COM + bytes(19)),  # timers short
+    ],
+)
+def test_rdata_that_doesnt_match_its_length_is_a_format_error(rtype, rdata):
+    with pytest.raises(FormatError):
+        Message.parse(real_reply(rtype, rdata))
+
+
+def test_a_name_in_rdata_cannot_borrow_the_next_records_bytes():
+    packet = real_reply(Type.CNAME, b"\x03cdn")  # says 4 bytes, the name has no end in them
+    packet += b"\x00" + bytes(10)  # something that would complete it if read past the length
+    with pytest.raises(FormatError):
+        Message.parse(packet)
