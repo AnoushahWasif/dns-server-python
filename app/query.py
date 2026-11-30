@@ -48,6 +48,11 @@ def ask(
     raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
 
 
+def fqdn(name: str) -> str:
+    """The name with its final dot; the root is just "." (a null MX points there, RFC 7505)."""
+    return name if name == "." else name + "."
+
+
 def record_text(record: Record) -> str:
     """A record in zone-file form."""
     data = record.data
@@ -60,9 +65,9 @@ def record_text(record: Record) -> str:
     elif rtype is Type.AAAA:
         value = str(ipaddress.IPv6Address(data))
     elif rtype in (Type.CNAME, Type.NS, Type.PTR):
-        value = decode_name(data, 0)[0] + "."
+        value = fqdn(decode_name(data, 0)[0])
     elif rtype is Type.MX:
-        value = f"{struct.unpack_from('!H', data)[0]} {decode_name(data, 2)[0]}."
+        value = f"{struct.unpack_from('!H', data)[0]} {fqdn(decode_name(data, 2)[0])}"
     elif rtype is Type.TXT:
         parts, pos = [], 0
         while pos < len(data):
@@ -73,11 +78,11 @@ def record_text(record: Record) -> str:
         mname, pos = decode_name(data, 0)
         rname, pos = decode_name(data, pos)
         numbers = " ".join(str(n) for n in struct.unpack_from("!5I", data, pos))
-        value = f"{mname}. {rname}. {numbers}"
+        value = f"{fqdn(mname)} {fqdn(rname)} {numbers}"
     else:  # RFC 3597's form for types we don't know
         value = f"\\# {len(data)} {data.hex()}"
     type_name = rtype.name if rtype else f"TYPE{record.type}"
-    return f"{record.name}.\t{record.ttl}\tIN\t{type_name}\t{value}"
+    return f"{fqdn(record.name)}\t{record.ttl}\tIN\t{type_name}\t{value}"
 
 
 def show(reply: Message) -> str:
