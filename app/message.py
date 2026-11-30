@@ -60,6 +60,13 @@ class Header:
     SIZE = 12
 
     def to_bytes(self) -> bytes:
+        # A field too big for its bits would spill into its neighbour (opcode 16 sets AA).
+        for name, bits in (("opcode", 4), ("z", 3), ("rcode", 4)):
+            if not 0 <= getattr(self, name) < 1 << bits:
+                raise FormatError(f"{name} doesn't fit in {bits} bits")
+        for name in ("id", "qdcount", "ancount", "nscount", "arcount"):
+            if not 0 <= getattr(self, name) <= 0xFFFF:
+                raise FormatError(f"{name} doesn't fit in 16 bits")
         flags = (
             self.qr << 15
             | self.opcode << 11
@@ -185,6 +192,10 @@ class Record:
     def to_bytes(self) -> bytes:
         if len(self.data) > 0xFFFF:
             raise FormatError("RDATA longer than 65535 bytes")
+        if not 0 <= self.ttl <= 0x7FFFFFFF:  # RFC 2181: the top bit is never set
+            raise FormatError(f"TTL {self.ttl} out of range")
+        if not (0 <= self.type <= 0xFFFF and 0 <= self.cls <= 0xFFFF):
+            raise FormatError("type or class doesn't fit in 16 bits")
         fixed = struct.pack("!2HIH", self.type, self.cls, self.ttl, len(self.data))
         return encode_name(self.name) + fixed + self.data
 
