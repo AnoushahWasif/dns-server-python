@@ -8,6 +8,7 @@ from app.message import (
     FormatError,
     Header,
     Message,
+    NameCompressor,
     Question,
     Record,
     Type,
@@ -174,3 +175,39 @@ def test_header_fields_that_dont_fit_are_refused(fields):
 def test_ttls_out_of_range_are_refused(ttl):
     with pytest.raises(FormatError):
         Record("a.b", Type.A, 1, ttl, b"").to_bytes()
+
+
+def test_repeated_names_are_compressed_and_read_back_the_same():
+    message = Message(
+        Header(id=1, qr=True),
+        [Question("www.example.com")],
+        [
+            Record("www.example.com", Type.A, 1, 60, b""),
+            Record("mail.example.com", Type.A, 1, 60, b""),
+        ],
+    )
+    built = message.to_bytes()
+    plain = len(Header(1).to_bytes()) + sum(
+        len(p.to_bytes()) for p in (*message.questions, *message.answers)
+    )
+    # The first answer's name becomes a 2-byte pointer, the second keeps only "mail".
+    assert len(built) == plain - (17 - 2) - (18 - 7)
+    again = Message.parse(built)
+    assert again.questions == message.questions and again.answers == message.answers
+
+
+def test_compression_keeps_the_case_as_asked():
+    message = Message(
+        Header(id=1, qr=True),
+        [Question("wWw.ExAmple.cOm")],
+        [Record("www.example.com", Type.A, 1, 60, b"")],
+    )
+    again = Message.parse(message.to_bytes())
+    assert again.questions[0].name == "wWw.ExAmple.cOm"
+    assert again.answers[0].name == "www.example.com"
+
+
+def test_names_past_the_pointer_range_are_written_in_full():
+    names = NameCompressor()
+    names.encode("far.example", 0x4000)
+    assert names.encode("far.example", 0x5000) == encode_name("far.example")
