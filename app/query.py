@@ -39,16 +39,15 @@ def random_port_socket(attempts: int = 10) -> socket.socket:
     Bound on all interfaces because the route to the server decides which one is used. It's
     a client socket, connected to one server straight after, so nothing else can reach it."""
     for _ in range(attempts):
+        # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
-            port = 1024 + secrets.randbelow(65536 - 1024)
-            # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
-            sock.bind(("0.0.0.0", port))  # noqa: S104
+            sock.bind(("0.0.0.0", 1024 + secrets.randbelow(65536 - 1024)))  # noqa: S104
             return sock
         except OSError:  # in use: try another
             sock.close()
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.bind(("0.0.0.0", 0))  # noqa: S104 - the OS's choice, rather than failing outright
     return sock
 
