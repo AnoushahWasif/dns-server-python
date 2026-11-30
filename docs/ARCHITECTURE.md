@@ -19,8 +19,10 @@ code that can be read in an afternoon.
 | `app/zone.py` | A zone read from a master file, and authoritative lookups in it. |
 | `app/server.py` | One query packet in, one reply packet out (or nothing). |
 | `app/main.py` | The UDP loop on port 2053, and the query log. |
-| `app/query.py` | A small dig-like client; the resolver will reuse its `ask`. |
-| later: `app/resolver.py` | Forwarding and recursive resolving, with the cache. |
+| `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
+| `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
+| `app/forwarder.py` | Names outside the zone, asked of upstream resolvers; only the question's chain is kept. |
+| later: `app/resolver.py` | Recursive resolving from the root servers. |
 
 ## Data flow
 
@@ -69,15 +71,30 @@ flowchart LR
 11. **A negative answer's SOA carries min(SOA TTL, MINIMUM) as its TTL** (RFC 2308), which is
     how long resolvers may remember "no such name".
 
+12. **From an upstream reply, only the question's own chain is kept**: the CNAMEs from the
+    name asked and the records of the asked type at the end. Extra records for other names
+    are how classic cache poisoning works ("while you're here, bank.test is at 6.6.6.6"), so
+    they are dropped before the cache sees them. The SOA is kept only if it covers the name.
+13. **Recursion is for allowed networks only** (`--allow`, loopback by default). Everyone
+    gets authoritative answers for the zone; nobody else gets forwarding, and RA tells each
+    client the truth about which it is.
+14. **The cache caps TTLs at a day, entries at 10,000 (LRU), and never caches SERVFAIL or a
+    negative answer without an SOA** (RFC 2308). A cached answer expires at its smallest TTL
+    and every record's TTL counts down together.
+15. **Queries run on a bounded worker pool; past `workers * 4` waiting, packets are dropped.**
+    A slow upstream can't stall everyone, and a flood costs the flooder, not our memory.
+16. **Upstreams are IP addresses, never hostnames**: looking up the upstream's own name would
+    need the DNS this server provides.
+
 ## Threat model (STRIDE)
 
 | Threat | Where | Response |
 |---|---|---|
-| **Spoofing:** cache poisoning with forged replies | resolver | Random 16-bit query ID from `secrets`, a fresh source port per upstream query, the reply's question must match ours, records outside the queried zone (out of bailiwick) are dropped. |
+| **Spoofing:** cache poisoning with forged replies | forwarder | Done: random 16-bit query ID from `secrets`, a fresh socket (so a fresh OS-chosen source port) per upstream query, connected so other addresses are dropped, the reply's question must match ours exactly, and only records on the question's chain are kept (decision 12). Planned for recursion: bailiwick checks and 0x20 case randomisation. |
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
-| **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for allowed client networks. |
-| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes with the TC bit set beyond that, ANY queries refused (RFC 8482), per-client rate limit. |
+| **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
+| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15). Planned: per-client rate limit. |
 | **Elevation of privilege** | process | Unprivileged port 2053 by default, so it never needs root. |
 
 ## Limitations
