@@ -1,13 +1,16 @@
+import ipaddress
 import socket
 import threading
 from pathlib import Path
 
 import pytest
 
+from app.forwarder import Forwarder
 from app.main import serve
 from app.message import Header, Message, Question, Rcode, Type
-from app.server import handle
+from app.server import LOOPBACK, allowed, handle
 from app.zone import load, parse
+from tests.fakes import a, answering
 
 QUERY = Message(Header(id=0x1234, rd=True), [Question("example.com")]).to_bytes()
 
@@ -172,3 +175,48 @@ def test_each_query_gets_one_log_line(monkeypatch, caplog):
         serve("127.0.0.1", 2053, ZONE)
     lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("10.0.0.9")]
     assert lines == ["10.0.0.9 example.com A REFUSED"] * 2
+
+
+def forward(name, upstream, client="127.0.0.1", rd=True, allow=LOOPBACK, zone=None):
+    query = Message(Header(id=11, rd=rd), [Question(name)]).to_bytes()
+    forwarder = Forwarder([upstream.address], timeout=0.3)
+    return Message.parse(handle(query, zone, forwarder, client, allow))
+
+
+def test_an_allowed_client_gets_a_forwarded_answer_in_its_own_case(upstreams):
+    up = upstreams(answering(a("example.com")))
+    reply = forward("ExAmPle.COM", up)
+    assert reply.header.rcode == Rcode.NOERROR and reply.header.ra and not reply.header.aa
+    assert reply.answers[0].name == "ExAmPle.COM"
+
+
+def test_other_clients_are_refused_recursion_and_told_so(upstreams):
+    up = upstreams(answering(a("example.com")))
+    reply = forward("example.com", up, client="203.0.113.5")
+    assert reply.header.rcode == Rcode.REFUSED and not reply.header.ra
+    assert up.queries == []  # nothing was sent upstream on its behalf
+
+
+def test_without_rd_nothing_is_forwarded(upstreams):
+    up = upstreams(answering(a("example.com")))
+    assert forward("example.com", up, rd=False).header.rcode == Rcode.REFUSED
+    assert up.queries == []
+
+
+def test_the_zone_is_answered_for_anyone_and_never_forwarded(upstreams):
+    up = upstreams(answering(a("example.test", last=99)))
+    reply = forward("www.example.test", up, client="203.0.113.5", zone=ZONE)
+    assert reply.header.aa and reply.answers[-1].data == bytes([192, 0, 2, 10])
+    assert up.queries == []
+
+
+def test_a_dead_upstream_is_servfail(upstreams):
+    up = upstreams(lambda query: None)
+    assert forward("example.com", up).header.rcode == Rcode.SERVFAIL
+
+
+def test_allowed_networks():
+    assert allowed("127.0.0.1", LOOPBACK) and allowed("::1", LOOPBACK)
+    assert not allowed("10.0.0.1", LOOPBACK) and not allowed("not-an-ip", LOOPBACK)
+    lan = (ipaddress.ip_network("192.168.1.0/24"),)
+    assert allowed("192.168.1.40", lan) and not allowed("192.168.2.1", lan)
