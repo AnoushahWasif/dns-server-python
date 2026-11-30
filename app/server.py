@@ -17,6 +17,7 @@ class Recursor(Protocol):
 
 QUERY = 0  # the only opcode served; IQUERY, STATUS, NOTIFY and UPDATE get NOTIMP
 UDP_LIMIT = 512  # without EDNS(0), a UDP reply may not be longer (RFC 1035 4.2.1)
+TCP_LIMIT = 0xFFFF  # the two-byte length prefix
 LOOPBACK = (ipaddress.ip_network("127.0.0.0/8"), ipaddress.ip_network("::1/128"))
 
 Networks = tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...]
@@ -44,11 +45,11 @@ def error_reply(
     return Message(header, message.questions if message else []).to_bytes()
 
 
-def fit_udp(reply: Message) -> bytes:
-    """The reply, or if it's too long for UDP, just the question with TC set, which tells the
-    client to ask again over TCP. Never a partial answer: a resolver might cache it."""
+def fit(reply: Message, limit: int = UDP_LIMIT) -> bytes:
+    """The reply, or if it's too long, just the question with TC set, which tells a UDP client
+    to ask again over TCP. Never a partial answer: a resolver might cache it."""
     data = reply.to_bytes()
-    if len(data) <= UDP_LIMIT:
+    if len(data) <= limit:
         return data
     return Message(replace(reply.header, tc=True), reply.questions).to_bytes()
 
@@ -59,6 +60,7 @@ def handle(
     forwarder: Recursor | None = None,
     client: str = "127.0.0.1",
     allow: Networks = LOOPBACK,
+    limit: int = UDP_LIMIT,
 ) -> bytes | None:
     """The reply to send, or None to send nothing. Names in the zone are answered for anyone;
     everything else is forwarded only for clients in `allow`, since an open resolver is a
@@ -93,7 +95,7 @@ def handle(
         cut = zone.delegation(question.name)
         if cut is not None:  # handed to a child zone: a referral, not an answer
             ns, glue = cut
-            return fit_udp(Message(reply_header, message.questions, [], ns, glue))
+            return fit(Message(reply_header, message.questions, [], ns, glue), limit)
         found = zone.lookup(question.name, question.type)
         reply_header = replace(reply_header, aa=True, rcode=found.rcode)
         answers = found.answers
@@ -103,4 +105,4 @@ def handle(
         answers = as_asked(question, found.answers)
     else:
         return error_reply(header, Rcode.REFUSED, message, recursion)
-    return fit_udp(Message(reply_header, message.questions, answers, found.authorities))
+    return fit(Message(reply_header, message.questions, answers, found.authorities), limit)
