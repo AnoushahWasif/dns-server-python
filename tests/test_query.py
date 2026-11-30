@@ -110,3 +110,10 @@ def test_show_lists_the_authority_section_for_nxdomain():
     text = show(Message(Header(id=1, qr=True, aa=True, rcode=3), [], [], found.authorities))
     assert ";; status: NXDOMAIN" in text
     assert "SOA\tns1.example.test. hostmaster.example.test. 2026120101" in text
+
+
+def test_a_null_mx_points_at_the_root_once():
+    null_mx = Record("example.com", Type.MX, 1, 300, b"\x00\x00\x00")
+    assert record_text(null_mx).endswith("\tMX\t0 .")
+    root = Record(".", Type.NS, 1, 300, b"\x01a\x0croot-servers\x03net\x00")
+    assert record_text(root).startswith(".\t300\tIN\tNS\ta.root-servers.net.")
