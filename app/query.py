@@ -10,8 +10,31 @@ import socket
 import struct
 import sys
 import time
+from dataclasses import replace
 
 from app.message import FormatError, Header, Message, Question, Rcode, Record, Type, decode_name
+
+
+def mixed_case(name: str) -> str:
+    """0x20 encoding: each letter upper or lower at random. Servers echo the question byte for
+    byte, so a forged reply has to guess this too, about one more bit per letter on top of
+    the 16-bit ID."""
+    return "".join(c.upper() if secrets.randbits(1) else c.lower() for c in name)
+
+
+def random_port_socket(attempts: int = 10) -> socket.socket:
+    """A UDP socket on a source port picked with `secrets`, not left to the OS: the port is
+    the other secret (16 bits) an off-path attacker has to guess."""
+    for _ in range(attempts):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("0.0.0.0", 1024 + secrets.randbelow(65536 - 1024)))  # noqa: S104
+            return sock
+        except OSError:  # in use: try another
+            sock.close()
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind(("0.0.0.0", 0))  # noqa: S104 - the OS's choice, rather than failing outright
+    return sock
 
 
 def ask(
@@ -21,12 +44,16 @@ def ask(
     port: int = 53,
     timeout: float = 2.0,
     recursion: bool = True,
+    randomise_case: bool = False,
 ) -> Message:
     """Send one query and wait for its reply. Anything that isn't the reply to this exact
-    query (another ID, another question, not a reply, not DNS) is ignored, not trusted."""
-    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(name, qtype)])
+    query (another ID, another question, not a reply, not DNS) is ignored, not trusted.
+    With `randomise_case`, the name goes out in 0x20 mixed case and the reply has to echo it;
+    records for that name come back in the caller's spelling."""
+    sent = mixed_case(name) if randomise_case else name
+    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(sent, qtype)])
     deadline = time.monotonic() + timeout
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    with random_port_socket() as sock:
         sock.connect((server, port))  # the OS drops datagrams from any other address
         sock.send(query.to_bytes())
         while (left := deadline - time.monotonic()) > 0:
@@ -44,8 +71,21 @@ def ask(
                 and reply.header.id == query.header.id
                 and reply.questions == query.questions
             ):
-                return reply
+                return _in_callers_case(reply, sent, name) if randomise_case else reply
     raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
+
+
+def _in_callers_case(reply: Message, sent: str, name: str) -> Message:
+    def fix(records: list[Record]) -> list[Record]:
+        return [replace(r, name=name) if r.name.lower() == sent.lower() else r for r in records]
+
+    return Message(
+        reply.header,
+        [replace(q, name=name) for q in reply.questions],
+        fix(reply.answers),
+        fix(reply.authorities),
+        fix(reply.additionals),
+    )
 
 
 def fqdn(name: str) -> str:
