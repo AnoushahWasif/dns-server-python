@@ -23,6 +23,7 @@ from app.message import (
     decode_name,
     rename_record,
 )
+from app.tcp import frame, read_message
 
 
 def mixed_case(name: str) -> str:
@@ -60,13 +61,25 @@ def ask(
     timeout: float = 2.0,
     recursion: bool = True,
     randomise_case: bool = False,
+    tcp: bool = False,
 ) -> Message:
     """Send one query and wait for its reply. Anything that isn't the reply to this exact
     query (another ID, another question, not a reply, not DNS) is ignored, not trusted.
     With `randomise_case`, the name goes out in 0x20 mixed case and the reply has to echo it;
-    records for that name come back in the caller's spelling."""
+    records for that name come back in the caller's spelling. Over TCP the reply is never
+    truncated, and a reply that doesn't match is an error (the connection is to one server)."""
     sent = mixed_case(name) if randomise_case else name
     query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(sent, qtype)])
+    if tcp:
+        with socket.create_connection((server, port), timeout=timeout) as conn:
+            conn.sendall(frame(query.to_bytes()))
+            data = read_message(conn, timeout)
+        if data is None:
+            raise ConnectionError(f"{server}:{port} closed the connection without replying")
+        reply = Message.parse(data)
+        if not _is_reply_to(reply, query):
+            raise ConnectionError(f"{server}:{port} sent a reply to some other question")
+        return _in_callers_case(reply, sent, name) if randomise_case else reply
     deadline = time.monotonic() + timeout
     with random_port_socket() as sock:
         sock.connect((server, port))  # the OS drops datagrams from any other address
@@ -81,13 +94,17 @@ def ask(
                 raise ConnectionRefusedError(f"nothing is listening on {server}:{port}") from None
             except TimeoutError:
                 break
-            if (
-                reply.header.qr
-                and reply.header.id == query.header.id
-                and reply.questions == query.questions
-            ):
+            if _is_reply_to(reply, query):
                 return _in_callers_case(reply, sent, name) if randomise_case else reply
     raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
+
+
+def _is_reply_to(reply: Message, query: Message) -> bool:
+    return (
+        reply.header.qr
+        and reply.header.id == query.header.id
+        and reply.questions == query.questions  # exact, so 0x20 case must be echoed too
+    )
 
 
 def _in_callers_case(reply: Message, sent: str, name: str) -> Message:
@@ -179,10 +196,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--server", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2053)
     parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--tcp", action="store_true", help="ask over TCP instead of UDP")
     args = parser.parse_args(argv)
     try:
-        reply = ask(args.name, Type[args.type], args.server, args.port, args.timeout)
-    except (TimeoutError, OSError) as error:
+        reply = ask(args.name, Type[args.type], args.server, args.port, args.timeout, tcp=args.tcp)
+    except (OSError, FormatError) as error:
         sys.exit(str(error))
     print(show(reply))
 
