@@ -30,7 +30,7 @@ def _absolute(name: str, origin: str) -> str:
     return f"{name}.{origin}" if origin != "." else name
 
 
-def _within(name: str, origin: str) -> bool:
+def within(name: str, origin: str) -> bool:
     name, origin = name.lower(), origin.lower()
     return origin == "." or name == origin or name.endswith("." + origin)
 
@@ -90,7 +90,7 @@ class Zone:
         if record not in self.records[key]:
             self.records[key].append(record)
         name = record.name.lower()
-        while _within(name, self.origin):  # empty non-terminals exist too (RFC 4592)
+        while within(name, self.origin):  # empty non-terminals exist too (RFC 4592)
             self.names.add(name)
             if name == self.origin.lower() or "." not in name:
                 break
@@ -102,7 +102,7 @@ class Zone:
         return found[0] if found else None
 
     def contains(self, name: str) -> bool:
-        return _within(name, self.origin)
+        return within(name, self.origin)
 
     def lookup(self, qname: str, qtype: int) -> Answer:
         """The authoritative answer for a name inside this zone."""
@@ -171,7 +171,7 @@ def parse(text: str, origin: str = ".") -> Zone:
             if "*" in owner.split("."):
                 raise ZoneError("wildcards aren't supported")
             zone_origin = zone_origin or origin
-            if not _within(owner, zone_origin):
+            if not within(owner, zone_origin):
                 raise ZoneError(f"{owner} is outside the zone {zone_origin}")
             ttl = default_ttl
             while fields and (fields[0].isdigit() or fields[0].upper() == "IN"):
