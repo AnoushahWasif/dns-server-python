@@ -4,16 +4,22 @@ import logging
 import socket
 import sys
 import threading
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 from app.forwarder import Forwarder
 from app.message import FormatError, Message, Rcode, Type
 from app.resolver import Resolver
-from app.server import LOOPBACK, Networks, Recursor, handle
+from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle
+from app.tcp import frame, read_message
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
+
+TCP_IDLE = 10.0  # seconds a connection may sit between messages, or take over one message
+MAX_CONNECTIONS = 64
 
 
 def describe(reply: bytes) -> str:
@@ -30,6 +36,53 @@ def describe(reply: bytes) -> str:
     return f"{question.name} {qtype} {rcode}" + (" TC" if message.header.tc else "")
 
 
+def serve_tcp(
+    listener: socket.socket,
+    respond: Callable[[bytes, str], bytes | None],
+    max_connections: int = MAX_CONNECTIONS,
+    idle: float = TCP_IDLE,
+) -> None:
+    """Accept TCP connections, each on its own thread, at most `max_connections` at once.
+    Past that, new connections are closed straight away: a pile of idle connections can't
+    take the server's threads."""
+    slots = threading.BoundedSemaphore(max_connections)
+    while True:
+        try:
+            conn, client = listener.accept()
+        except OSError:  # the listener was closed
+            return
+        if not slots.acquire(blocking=False):
+            log.warning("busy: closed a tcp connection from %s", client[0])
+            conn.close()
+            continue
+        threading.Thread(
+            target=_connection, args=(conn, client[0], respond, slots, idle), daemon=True
+        ).start()
+
+
+def _connection(
+    conn: socket.socket,
+    client: str,
+    respond: Callable[[bytes, str], bytes | None],
+    slots: threading.BoundedSemaphore,
+    idle: float,
+) -> None:
+    """Several queries may come over one connection (RFC 7766), each answered in turn."""
+    try:
+        with conn:
+            while (packet := read_message(conn, idle)) is not None:
+                reply = respond(packet, client)
+                if reply is None:
+                    return
+                conn.sendall(frame(reply))
+    except (OSError, FormatError) as error:  # timeouts, resets and closes are all OSError
+        log.info("%s tcp connection ended: %s", client, error or type(error).__name__)
+    except Exception:
+        log.exception("failed on a tcp connection from %s", client)
+    finally:
+        slots.release()
+
+
 def serve(
     host: str,
     port: int,
@@ -37,17 +90,31 @@ def serve(
     forwarder: Recursor | None = None,
     allow: Networks = LOOPBACK,
     workers: int = 16,
+    tcp: bool = True,
 ) -> None:
-    """Each query runs on a worker thread, so one slow upstream doesn't hold up everyone else.
-    At most `workers * 4` queries wait at once; past that, packets are dropped rather than
-    queued without limit (a flood should cost the flooder, not our memory)."""
+    """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
+
+    Each UDP query runs on a worker thread, so one slow upstream doesn't hold up everyone
+    else. At most `workers * 4` queries wait at once; past that, packets are dropped rather
+    than queued without limit (a flood should cost the flooder, not our memory)."""
     slots = threading.BoundedSemaphore(workers * 4)
-    with (
-        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock,
-        ThreadPoolExecutor(max_workers=workers) as pool,
-    ):
+    with ExitStack() as stack:
+        sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
         sock.bind((host, port))
         log.info("listening on %s:%d/udp", host, port)
+        if tcp:
+            listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
+            listener.bind((host, port))
+            listener.listen(128)
+            log.info("listening on %s:%d/tcp", host, port)
+
+            def respond(packet: bytes, client: str) -> bytes | None:
+                reply = handle(packet, zone, forwarder, client, allow, TCP_LIMIT)
+                log.info("%s %s (tcp)", client, describe(reply) if reply else "dropped")
+                return reply
+
+            threading.Thread(target=serve_tcp, args=(listener, respond), daemon=True).start()
 
         def answer(packet: bytes, client: tuple[str, int]) -> None:
             try:
