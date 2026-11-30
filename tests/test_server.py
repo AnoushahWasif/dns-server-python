@@ -308,3 +308,14 @@ def test_rate_limiting_is_summed_up_in_the_log_not_logged_per_packet(caplog):
     lines = [r.getMessage() for r in caplog.records]
     # The summary comes with the first event 10s after the last one, then counting restarts.
     assert lines == ["rate limited in the last 11s: 2 dropped, 1 sent truncated"]
+
+
+def test_the_summary_comes_even_when_the_flood_has_stopped(caplog):
+    clock = iter([0.0, 1.0, 30.0]).__next__
+    limited = Limited(clock)
+    with caplog.at_level("WARNING", logger="dns"):
+        limited.count(Decision.DROP)  # at 1s: too soon to report
+        limited.report_if_due()  # at 30s, from a normal reply
+    assert [r.getMessage() for r in caplog.records] == [
+        "rate limited in the last 30s: 1 dropped, 0 sent truncated"
+    ]
