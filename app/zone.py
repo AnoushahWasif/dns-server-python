@@ -125,7 +125,12 @@ class Zone:
             name = target.lower()
             if not self.contains(name):
                 return Answer(Rcode.NOERROR, answers)  # the rest is someone else's to answer
-        negative = [self.soa] if self.soa else []
+        negative = []
+        if soa := self.soa:
+            # RFC 2308: a "no such name" is cached for the smaller of the SOA's own TTL and
+            # its MINIMUM field (the last four bytes).
+            (minimum,) = struct.unpack_from("!I", soa.data, len(soa.data) - 4)
+            negative = [Record(soa.name, soa.type, soa.cls, min(soa.ttl, minimum), soa.data)]
         rcode = Rcode.NOERROR if name in self.names else Rcode.NXDOMAIN
         return Answer(rcode, answers, negative)
 
