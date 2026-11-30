@@ -1,0 +1,113 @@
+"""Ask a DNS server one question and print the reply, like a very small dig.
+
+uv run python -m app.query docs.example.test A --port 2053
+"""
+
+import argparse
+import ipaddress
+import secrets
+import socket
+import struct
+import sys
+import time
+
+from app.message import FormatError, Header, Message, Question, Rcode, Record, Type, decode_name
+
+
+def ask(
+    name: str,
+    qtype: int,
+    server: str,
+    port: int = 53,
+    timeout: float = 2.0,
+    recursion: bool = True,
+) -> Message:
+    """Send one query and wait for its reply. Anything that isn't the reply to this exact
+    query (another ID, another question, not a reply, not DNS) is ignored, not trusted."""
+    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(name, qtype)])
+    deadline = time.monotonic() + timeout
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect((server, port))  # the OS drops datagrams from any other address
+        sock.send(query.to_bytes())
+        while (left := deadline - time.monotonic()) > 0:
+            sock.settimeout(left)
+            try:
+                reply = Message.parse(sock.recv(4096))
+            except FormatError:
+                continue
+            except ConnectionResetError:  # Windows: ICMP port unreachable, nothing listening
+                raise ConnectionRefusedError(f"nothing is listening on {server}:{port}") from None
+            except TimeoutError:
+                break
+            if (
+                reply.header.qr
+                and reply.header.id == query.header.id
+                and reply.questions == query.questions
+            ):
+                return reply
+    raise TimeoutError(f"no reply from {server}:{port} within {timeout}s")
+
+
+def record_text(record: Record) -> str:
+    """A record in zone-file form."""
+    data = record.data
+    try:
+        rtype = Type(record.type)
+    except ValueError:
+        rtype = None
+    if rtype is Type.A:
+        value = str(ipaddress.IPv4Address(data))
+    elif rtype is Type.AAAA:
+        value = str(ipaddress.IPv6Address(data))
+    elif rtype in (Type.CNAME, Type.NS, Type.PTR):
+        value = decode_name(data, 0)[0] + "."
+    elif rtype is Type.MX:
+        value = f"{struct.unpack_from('!H', data)[0]} {decode_name(data, 2)[0]}."
+    elif rtype is Type.TXT:
+        parts, pos = [], 0
+        while pos < len(data):
+            parts.append(data[pos + 1 : pos + 1 + data[pos]].decode("utf-8", "replace"))
+            pos += 1 + data[pos]
+        value = " ".join(f'"{p}"' for p in parts)
+    elif rtype is Type.SOA:
+        mname, pos = decode_name(data, 0)
+        rname, pos = decode_name(data, pos)
+        numbers = " ".join(str(n) for n in struct.unpack_from("!5I", data, pos))
+        value = f"{mname}. {rname}. {numbers}"
+    else:  # RFC 3597's form for types we don't know
+        value = f"\\# {len(data)} {data.hex()}"
+    type_name = rtype.name if rtype else f"TYPE{record.type}"
+    return f"{record.name}.\t{record.ttl}\tIN\t{type_name}\t{value}"
+
+
+def show(reply: Message) -> str:
+    h = reply.header
+    flags = " ".join(f for f in ("qr", "aa", "tc", "rd", "ra") if getattr(h, f))
+    lines = [f";; status: {Rcode(h.rcode).name}, id: {h.id}, flags: {flags}"]
+    for title, records in (
+        ("ANSWER", reply.answers),
+        ("AUTHORITY", reply.authorities),
+        ("ADDITIONAL", reply.additionals),
+    ):
+        if records:
+            lines += [f";; {title}"] + [record_text(r) for r in records]
+    return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(prog="python -m app.query")
+    parser.add_argument("name")
+    parser.add_argument("type", nargs="?", default="A", type=str.upper, choices=Type.__members__)
+    parser.add_argument("--server", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=2053)
+    parser.add_argument("--timeout", type=float, default=2.0)
+    args = parser.parse_args(argv)
+    try:
+        reply = ask(args.name, Type[args.type], args.server, args.port, args.timeout)
+    except (TimeoutError, OSError) as error:
+        sys.exit(str(error))
+    print(show(reply))
+
+
+if __name__ == "__main__":
+    main()
