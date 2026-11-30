@@ -151,3 +151,7 @@ dmypy.json
 
 # Cython debug symbols
 cython_debug/
+
+# Tooling
+.venv/
+.ruff_cache/

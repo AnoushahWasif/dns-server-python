@@ -1,0 +1,28 @@
+[project]
+name = "dns-server-python"
+version = "0.1.0"
+description = "A DNS server in Python from the raw bytes up"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.7",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "S"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S311"]  # seeded random packets for fuzzing, not secrets
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
