@@ -1,3 +1,4 @@
+import argparse
 import ipaddress
 import socket
 import threading
@@ -6,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from app.forwarder import Forwarder
-from app.main import serve
+from app.main import serve, upstream
 from app.message import Header, Message, Question, Rcode, Type
 from app.server import LOOPBACK, allowed, handle
 from app.zone import load, parse
@@ -220,3 +221,37 @@ def test_allowed_networks():
     assert not allowed("10.0.0.1", LOOPBACK) and not allowed("not-an-ip", LOOPBACK)
     lan = (ipaddress.ip_network("192.168.1.0/24"),)
     assert allowed("192.168.1.40", lan) and not allowed("192.168.2.1", lan)
+
+
+def test_a_flood_is_shed_not_queued(monkeypatch, caplog):
+    """One worker means four slots: the rest of a burst is dropped while they're busy."""
+    release = threading.Event()
+    handled = []
+
+    def slow_handle(packet, *args):
+        release.wait(0.5)
+        handled.append(packet)
+        return None
+
+    fake = FlakySocket()
+    fake.incoming = [(QUERY, ("10.0.0.9", 53))] * 10
+    monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
+    monkeypatch.setattr("app.main.handle", slow_handle)
+    with caplog.at_level("WARNING", logger="dns"), pytest.raises(KeyboardInterrupt):
+        serve("127.0.0.1", 2053, workers=1)
+    assert len(handled) == 4
+    assert sum("busy" in r.getMessage() for r in caplog.records) == 6
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [("1.1.1.1", ("1.1.1.1", 53)), ("9.9.9.9:5353", ("9.9.9.9", 5353))],
+)
+def test_upstreams_are_ipv4_with_an_optional_port(text, expected):
+    assert upstream(text) == expected
+
+
+@pytest.mark.parametrize("text", ["dns.google", "1.1.1.1:dns", "::1", ""])
+def test_upstream_hostnames_and_junk_are_refused(text):
+    with pytest.raises(argparse.ArgumentTypeError):
+        upstream(text)
