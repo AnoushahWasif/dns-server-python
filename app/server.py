@@ -83,6 +83,10 @@ def handle(
         return error_reply(header, Rcode.REFUSED, message, recursion)
     reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
     if zone is not None and zone.contains(question.name):
+        cut = zone.delegation(question.name)
+        if cut is not None:  # handed to a child zone: a referral, not an answer
+            ns, glue = cut
+            return fit_udp(Message(reply_header, message.questions, [], ns, glue))
         found = zone.lookup(question.name, question.type)
         reply_header = replace(reply_header, aa=True, rcode=found.rcode)
         answers = found.answers
