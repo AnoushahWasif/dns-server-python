@@ -163,3 +163,12 @@ def test_a_reply_too_big_for_udp_is_truncated_not_cut():
     query = Message(Header(id=5), [Question("big.test", Type.TXT)]).to_bytes()
     reply = Message.parse(handle(query, big))
     assert reply.header.tc and reply.answers == [] and reply.questions[0].name == "big.test"
+
+
+def test_each_query_gets_one_log_line(monkeypatch, caplog):
+    fake = FlakySocket()
+    monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
+    with caplog.at_level("INFO", logger="dns"), pytest.raises(KeyboardInterrupt):
+        serve("127.0.0.1", 2053, ZONE)
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("10.0.0.9")]
+    assert lines == ["10.0.0.9 example.com A REFUSED"] * 2
