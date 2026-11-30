@@ -1,0 +1,112 @@
+import socket
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+from app.main import serve
+from app.message import Header, Message, Question, Record, Type
+from app.query import ask, main, record_text, show
+from app.zone import load
+
+ZONE = load(Path(__file__).parent.parent / "examples" / "example.test.zone")
+
+
+def free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture(scope="module")
+def server_port():
+    port = free_port()
+    threading.Thread(target=serve, args=("127.0.0.1", port, ZONE), daemon=True).start()
+    for _ in range(50):  # wait until it's answering
+        try:
+            ask("example.test", Type.A, "127.0.0.1", port, timeout=0.1)
+            return port
+        except OSError:  # refused or timed out: not bound yet
+            time.sleep(0.05)
+    raise AssertionError("server never answered")
+
+
+def test_asking_the_real_server_over_udp(server_port):
+    reply = ask("docs.example.test", Type.A, "127.0.0.1", server_port)
+    assert [record_text(r).split("\t")[-1] for r in reply.answers] == [
+        "www.example.test.",
+        "example.test.",
+        "192.0.2.10",
+    ]
+
+
+def test_the_command_prints_like_dig(server_port, capsys):
+    main(["example.test", "mx", "--port", str(server_port)])
+    out = capsys.readouterr().out
+    assert ";; status: NOERROR" in out and "flags: qr aa rd" in out
+    assert "example.test.\t300\tIN\tMX\t10 mail.example.test." in out
+
+
+def test_forged_and_unrelated_replies_are_ignored():
+    """A fake server answers first with the wrong ID, then the wrong question, then garbage,
+    then a query instead of a reply, and only then with the real reply."""
+    port = free_port()
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", port))
+
+    def fake():
+        packet, client = server.recvfrom(512)
+        query = Message.parse(packet)
+        right = Header(id=query.header.id, qr=True)
+        for bad in (
+            Message(Header(id=query.header.id ^ 1, qr=True), query.questions),
+            Message(right, [Question("evil.test")]),
+            None,
+            Message(Header(id=query.header.id), query.questions),
+        ):
+            server.sendto(bad.to_bytes() if bad else b"\xff" * 5, client)
+        a = Record(query.questions[0].name, Type.A, 1, 60, bytes([192, 0, 2, 1]))
+        server.sendto(Message(right, query.questions, [a]).to_bytes(), client)
+
+    thread = threading.Thread(target=fake)
+    thread.start()
+    reply = ask("Real.Test", Type.A, "127.0.0.1", port)
+    thread.join()
+    server.close()
+    assert reply.answers[0].data == bytes([192, 0, 2, 1])
+
+
+def test_nothing_listening_fails_fast_instead_of_spinning():
+    port = free_port()  # closed again: nothing listens there
+    started = time.monotonic()
+    with pytest.raises(OSError):  # refused at once on Windows, a timeout elsewhere
+        ask("example.test", Type.A, "127.0.0.1", port, timeout=1.0)
+    assert time.monotonic() - started < 1.5
+
+
+def test_no_reply_is_a_timeout():
+    port = free_port()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as silent:
+        silent.bind(("127.0.0.1", port))
+        with pytest.raises(TimeoutError):
+            ask("example.test", Type.A, "127.0.0.1", port, timeout=0.3)
+
+
+@pytest.mark.parametrize(
+    "rtype, data, text",
+    [
+        (Type.AAAA, bytes.fromhex("20010db8" + "0" * 22 + "10"), "2001:db8::10"),
+        (Type.TXT, b"\x02hi\x05there", '"hi" "there"'),
+        (99, b"\x01\x02", "\\# 2 0102"),
+    ],
+)
+def test_record_text(rtype, data, text):
+    assert record_text(Record("x.test", rtype, 1, 5, data)).endswith("\t" + text)
+
+
+def test_show_lists_the_authority_section_for_nxdomain():
+    found = ZONE.lookup("missing.example.test", Type.A)
+    text = show(Message(Header(id=1, qr=True, aa=True, rcode=3), [], [], found.authorities))
+    assert ";; status: NXDOMAIN" in text
+    assert "SOA\tns1.example.test. hostmaster.example.test. 2026120101" in text

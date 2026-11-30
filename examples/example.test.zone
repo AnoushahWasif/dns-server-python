@@ -1,0 +1,21 @@
+; An example zone. ".test" is reserved for testing (RFC 2606) and the addresses are from the
+; documentation ranges (RFC 5737, RFC 3849), so nothing here points at a real host.
+$ORIGIN example.test.
+$TTL 300
+
+@       IN  SOA   ns1 hostmaster 2026120101 3600 600 86400 60
+@       IN  NS    ns1
+ns1     IN  A     192.0.2.53
+
+@       IN  A     192.0.2.10
+@       IN  AAAA  2001:db8::10
+@       IN  MX    10 mail
+@       IN  TXT   "v=spf1 mx -all"
+mail 60 IN  A     192.0.2.25
+        IN  AAAA  2001:db8::25          ; blank owner: same name as the line above
+
+www     IN  CNAME @
+docs    IN  CNAME www                   ; a chain: docs -> www -> example.test
+status  IN  CNAME status.example.net.   ; points outside the zone
+
+a.deep.path IN A  192.0.2.99            ; "deep.path" now exists, with no records of its own
