@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from app.cache import Cache
 from app.forwarder import covering_soa, on_the_chain
 from app.message import Question, Rcode, Record, Type, decode_name
-from app.query import ask
+from app.query import ask_untruncated
 from app.zone import MAX_CHAIN, Answer, within
 
 # IANA's root hints (https://www.internic.net/domain/named.root), IPv4 only.
@@ -201,7 +201,7 @@ class Resolver:
         for server in order:
             budget.spend()
             try:
-                reply = ask(
+                reply = ask_untruncated(
                     name,
                     qtype,
                     server,
