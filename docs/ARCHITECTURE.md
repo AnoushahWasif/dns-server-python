@@ -53,8 +53,10 @@ flowchart LR
    again and loops. Landing before where the current run started means each jump goes
    strictly lower, so the walk always ends, and real packets still pass because compression
    only ever refers to a name written earlier. No jump counter needed.
-4. **The `app/` package and port 2053 stay** from the starter, so the CodeCrafters tester can
-   still run it.
+4. **It still starts the way CodeCrafters expects**: `app/main.py`, port 2053, nothing to
+   install (`.codecrafters/run.sh` is plain `python3`), and `--resolver ip:port` for the
+   forwarding stage. Passing every stage isn't the goal: early stages expect canned answers
+   for any name, which this server refuses to make up.
 5. **Names inside RDATA are expanded when a record is parsed** (CNAME, NS, PTR, MX, SOA).
    Real servers compress them against the whole packet, so raw RDATA would be unreadable once
    the record leaves it. Types not on that list are kept byte for byte (RFC 3597).
