@@ -22,8 +22,12 @@ def serve(host: str, port: int) -> None:
             except Exception:  # one bad packet must never stop the server
                 log.exception("failed on a packet from %s", client[0])
                 continue
-            if reply is not None:
+            if reply is None:
+                continue
+            try:
                 sock.sendto(reply, client)
+            except OSError as error:  # an unreachable client is its problem, not ours
+                log.warning("couldn't reply to %s: %s", client[0], error)
 
 
 def main(argv: list[str] | None = None) -> None:
