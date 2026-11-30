@@ -214,7 +214,12 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--origin", default=".", help="origin if the file has no $ORIGIN")
     recursion = parser.add_mutually_exclusive_group()
     recursion.add_argument(
-        "--forward", type=upstream, action="append", default=[], help="upstream resolver"
+        "--forward",
+        "--resolver",  # the name CodeCrafters' tester uses
+        type=upstream,
+        action="append",
+        default=[],
+        help="upstream resolver",
     )
     recursion.add_argument(
         "--recursive", action="store_true", help="resolve from the root servers ourselves"
