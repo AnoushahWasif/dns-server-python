@@ -4,6 +4,7 @@ import logging
 import socket
 import sys
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
@@ -11,8 +12,9 @@ from pathlib import Path
 
 from app.forwarder import Forwarder
 from app.message import FormatError, Message, Rcode, Type
+from app.ratelimit import Decision, RateLimiter
 from app.resolver import Resolver
-from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle
+from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle, truncated_reply
 from app.tcp import frame, read_message
 from app.zone import Zone, ZoneError, load
 
@@ -20,6 +22,44 @@ log = logging.getLogger("dns")
 
 TCP_IDLE = 10.0  # seconds a connection may sit between messages, or take over one message
 MAX_CONNECTIONS = 64
+SUMMARY_EVERY = 10.0  # seconds between "rate limited" log lines
+
+
+class Limited:
+    """Counts rate-limited replies and logs a summary now and then, not a line per packet:
+    under a flood, a log line per dropped packet would be a second flood, onto the disk."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self.clock = clock
+        self.dropped = self.slipped = 0
+        self.since = clock()
+        self._lock = threading.Lock()
+
+    def count(self, decision: Decision) -> None:
+        with self._lock:
+            if decision is Decision.DROP:
+                self.dropped += 1
+            else:
+                self.slipped += 1
+        self.report_if_due()
+
+    def report_if_due(self) -> None:
+        """Also called for replies that went out normally, so a flood that has stopped still
+        gets its summary. Nothing counted means nothing to do, without taking the lock."""
+        if not (self.dropped or self.slipped):
+            return
+        with self._lock:
+            now = self.clock()
+            if now - self.since < SUMMARY_EVERY or not (self.dropped or self.slipped):
+                return
+            log.warning(
+                "rate limited in the last %.0fs: %d dropped, %d sent truncated",
+                now - self.since,
+                self.dropped,
+                self.slipped,
+            )
+            self.dropped = self.slipped = 0
+            self.since = now
 
 
 def describe(reply: bytes) -> str:
@@ -91,13 +131,17 @@ def serve(
     allow: Networks = LOOPBACK,
     workers: int = 16,
     tcp: bool = True,
+    limiter: RateLimiter | None = None,
 ) -> None:
     """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
 
     Each UDP query runs on a worker thread, so one slow upstream doesn't hold up everyone
     else. At most `workers * 4` queries wait at once; past that, packets are dropped rather
-    than queued without limit (a flood should cost the flooder, not our memory)."""
+    than queued without limit (a flood should cost the flooder, not our memory). With a
+    `limiter`, UDP replies are rate limited per client network; TCP isn't, since it can't be
+    spoofed and has its own connection cap."""
     slots = threading.BoundedSemaphore(workers * 4)
+    limited = Limited()
     with ExitStack() as stack:
         sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
         pool = stack.enter_context(ThreadPoolExecutor(max_workers=workers))
@@ -118,6 +162,13 @@ def serve(
 
         def answer(packet: bytes, client: tuple[str, int]) -> None:
             try:
+                decision = limiter.check(client[0]) if limiter is not None else Decision.SEND
+                if decision is not Decision.SEND:
+                    limited.count(decision)
+                    if decision is Decision.SLIP and (reply := truncated_reply(packet)):
+                        sock.sendto(reply, client)
+                    return
+                limited.report_if_due()
                 reply = handle(packet, zone, forwarder, client[0], allow)
                 if reply is None:
                     log.info("%s dropped (not a query)", client[0])
@@ -175,6 +226,10 @@ def main(argv: list[str] | None = None) -> None:
         help="network allowed to use recursion (default: loopback only)",
     )
     parser.add_argument("--workers", type=int, default=16)
+    parser.add_argument(
+        "--rate", type=float, default=20.0, help="UDP replies a second per client network (0: off)"
+    )
+    parser.add_argument("--burst", type=int, default=40, help="replies allowed at once")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     zone = None
@@ -192,7 +247,8 @@ def main(argv: list[str] | None = None) -> None:
     elif args.recursive:
         recursor = Resolver()
         log.info("resolving from the root for %s", ", ".join(map(str, allow)))
-    serve(args.host, args.port, zone, recursor, allow, args.workers)
+    limiter = RateLimiter(args.rate, args.burst) if args.rate > 0 else None
+    serve(args.host, args.port, zone, recursor, allow, args.workers, limiter=limiter)
 
 
 if __name__ == "__main__":

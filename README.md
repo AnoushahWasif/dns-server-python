@@ -21,7 +21,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
 | TCP (RFC 7766) with connection limits; truncated upstream replies refetched over TCP | done |
-| Per-client rate limiting | next |
+| Response rate limiting per client network, with slip | done |
 
 ## Quick start
 
@@ -31,7 +31,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 208 tests
+uv run pytest                                                 # 220 tests
 ```
 
 ```
@@ -81,6 +81,12 @@ secrets an attacker who can't see the traffic has to guess, and each reply is ch
 | Only the question's own CNAME chain is cached | extra records riding along in a real reply |
 | Identical questions share one lookup | parallel queries that multiply a forger's odds |
 | Referrals must go down; 60 queries per question | hostile zones sending us in circles |
+| Glue kept apart from answers (RFC 2181) | a parent's glue served as if it were the zone's own answer |
+
+And on the other side, so the server can't be used against someone else: ANY is declined,
+UDP replies stop at 512 bytes, and replies are rate limited per client network. A burst of
+200 queries from one client got 41 answers, 78 empty truncated replies (a real client
+retries over TCP) and 81 drops.
 
 Each row has a test with a hostile fake server, on a small internet of fake root, TLD and
 zone servers running on 127.0.0.2 to 127.0.0.7.
@@ -126,6 +132,7 @@ app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/tcp.py        TCP framing with a deadline per message
+app/ratelimit.py  response rate limiting per client network
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain

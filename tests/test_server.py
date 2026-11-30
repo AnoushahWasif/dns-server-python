@@ -7,9 +7,10 @@ from pathlib import Path
 import pytest
 
 from app.forwarder import Forwarder
-from app.main import main, serve, upstream
+from app.main import Limited, main, serve, upstream
 from app.message import Header, Message, Question, Rcode, Type
-from app.server import LOOPBACK, allowed, handle
+from app.ratelimit import Decision, RateLimiter
+from app.server import LOOPBACK, allowed, handle, truncated_reply
 from app.zone import load, parse
 from tests.fakes import a, answering
 
@@ -270,3 +271,51 @@ def test_forward_and_recursive_cannot_be_combined(capsys):
     with pytest.raises(SystemExit):
         main(["--forward", "1.1.1.1", "--recursive"])
     assert "not allowed with" in capsys.readouterr().err
+
+
+def test_a_truncated_reply_carries_only_the_question():
+    reply = Message.parse(truncated_reply(QUERY))
+    assert reply.header.tc and reply.header.qr and reply.header.id == 0x1234
+    assert reply.questions == [Question("example.com")] and reply.answers == []
+    assert truncated_reply(b"junk") is None
+    assert truncated_reply(Message(Header(id=1, qr=True)).to_bytes()) is None
+
+
+class RecordingSocket(FlakySocket):
+    def sendto(self, data, address):
+        self.calls.append(data)
+
+
+def test_a_flooding_client_gets_one_answer_then_slips_and_drops(monkeypatch):
+    fake = RecordingSocket()
+    fake.incoming = [(QUERY, ("203.0.113.9", 53))] * 5
+    monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
+    limiter = RateLimiter(rate=0.001, burst=1, slip=2)
+    with pytest.raises(KeyboardInterrupt):
+        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=1, limiter=limiter)
+    replies = [Message.parse(data) for data in fake.calls]
+    # 1 answer, then drop, slip, drop, slip: three packets out of five
+    assert [r.header.tc for r in replies] == [False, True, True]
+    assert replies[0].header.rcode == Rcode.REFUSED  # example.com isn't in the zone
+
+
+def test_rate_limiting_is_summed_up_in_the_log_not_logged_per_packet(caplog):
+    clock = iter([0.0, 1.0, 2.0, 11.0, 12.0]).__next__
+    limited = Limited(clock)
+    with caplog.at_level("WARNING", logger="dns"):
+        for decision in (Decision.DROP, Decision.SLIP, Decision.DROP, Decision.DROP):
+            limited.count(decision)
+    lines = [r.getMessage() for r in caplog.records]
+    # The summary comes with the first event 10s after the last one, then counting restarts.
+    assert lines == ["rate limited in the last 11s: 2 dropped, 1 sent truncated"]
+
+
+def test_the_summary_comes_even_when_the_flood_has_stopped(caplog):
+    clock = iter([0.0, 1.0, 30.0]).__next__
+    limited = Limited(clock)
+    with caplog.at_level("WARNING", logger="dns"):
+        limited.count(Decision.DROP)  # at 1s: too soon to report
+        limited.report_if_due()  # at 30s, from a normal reply
+    assert [r.getMessage() for r in caplog.records] == [
+        "rate limited in the last 30s: 1 dropped, 0 sent truncated"
+    ]

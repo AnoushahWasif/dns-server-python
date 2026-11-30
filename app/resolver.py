@@ -66,7 +66,11 @@ class Resolver:
     ):
         self.roots = roots
         self.port = port
-        self.cache = cache if cache is not None else Cache()
+        self.cache = cache if cache is not None else Cache()  # answers, served to clients
+        # Delegations and glue: only for finding nameservers, never served to clients. A
+        # parent's glue for ns1.example.com is less trustworthy than example.com's own answer
+        # (RFC 2181 5.4.1), so a client asking for it gets the real lookup.
+        self.delegations = Cache()
         self.timeout = timeout
         self.randomise_case = randomise_case
         self._inflight: dict[tuple[str, int], Future] = {}
@@ -162,16 +166,16 @@ class Resolver:
             and r.name.lower() in ns_names
             and within(r.name, parent)
         ]
-        self.cache.put(child, Type.NS, Answer(Rcode.NOERROR, ns_records))
+        self.delegations.put(child, Type.NS, Answer(Rcode.NOERROR, ns_records))
         for name in {r.name.lower() for r in glue}:
             records = [r for r in glue if r.name.lower() == name]
-            self.cache.put(name, Type.A, Answer(Rcode.NOERROR, records))
+            self.delegations.put(name, Type.A, Answer(Rcode.NOERROR, records))
         addresses = [_ip(r) for r in glue]
         if addresses or nesting >= MAX_NESTING:
             return addresses
         for ns_name in sorted(ns_names):  # no usable glue: look the nameservers up
             found = self._resolve(ns_name, Type.A, budget, nesting + 1)
-            self.cache.put(ns_name, Type.A, found)
+            self.delegations.put(ns_name, Type.A, found)
             addresses += [_ip(r) for r in found.answers if r.type == Type.A and len(r.data) == 4]
             if addresses:
                 break
@@ -182,12 +186,12 @@ class Resolver:
         labels = name.rstrip(".").split(".")
         for i in range(len(labels)):
             zone = ".".join(labels[i:])
-            delegation = self.cache.get(zone, Type.NS)
+            delegation = self.delegations.get(zone, Type.NS)
             if delegation is None:
                 continue
             addresses = []
             for record in delegation.answers:
-                glue = self.cache.get(decode_name(record.data, 0)[0], Type.A)
+                glue = self.delegations.get(decode_name(record.data, 0)[0], Type.A)
                 addresses += [_ip(r) for r in glue.answers] if glue else []
             if addresses:
                 return zone, addresses
