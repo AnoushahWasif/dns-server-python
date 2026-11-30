@@ -22,7 +22,7 @@ code that can be read in an afternoon.
 | `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
 | `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
 | `app/forwarder.py` | Names outside the zone, asked of upstream resolvers; only the question's chain is kept. |
-| later: `app/resolver.py` | Recursive resolving from the root servers. |
+| `app/resolver.py` | Recursive resolving from the root servers: referrals, glue, CNAMEs across zones. |
 
 ## Data flow
 
@@ -86,11 +86,31 @@ flowchart LR
 16. **Upstreams are IP addresses, never hostnames**: looking up the upstream's own name would
     need the DNS this server provides.
 
+17. **Every upstream query carries three secrets an off-path forger has to guess**: the 16-bit
+    ID and the source port (both from `secrets`, the port not left to the OS), and the name's
+    0x20 mixed case, about one bit per letter. The reply must echo all three exactly. The
+    mixing is undone afterwards only where the reply copied our exact spelling, which real
+    servers do through compression pointers into the question (CNAME targets, SOA owners).
+18. **Bailiwick.** Glue is believed only for nameservers inside the zone of the server that
+    sent it, and an answer only for names inside the zone of the server asked. A `.test`
+    server can't plant an address for a name under `.alt`, and `example.test` can't answer for
+    `other.test` (both tested with hostile fake servers).
+19. **Referrals must go strictly down**: closer to the name and inside the referring zone.
+    Sideways or upward referrals are SERVFAIL, so two servers can't bounce us between them.
+20. **Each client question has a budget**: 60 upstream queries in all, 16 referrals per
+    name, nameserver lookups nested at most 4 deep. A hostile zone can make us do bounded
+    work, never unbounded work.
+21. **Identical questions in flight share one lookup.** Fewer upstream queries, and an
+    attacker can't trigger 50 parallel queries for one name to multiply their chances of
+    winning a race with a forged reply (the birthday attack).
+22. **An authoritative zone hands names below a cut to the child with a referral**, as real
+    servers do, not NXDOMAIN.
+
 ## Threat model (STRIDE)
 
 | Threat | Where | Response |
 |---|---|---|
-| **Spoofing:** cache poisoning with forged replies | forwarder | Done: random 16-bit query ID from `secrets`, a fresh socket (so a fresh OS-chosen source port) per upstream query, connected so other addresses are dropped, the reply's question must match ours exactly, and only records on the question's chain are kept (decision 12). Planned for recursion: bailiwick checks and 0x20 case randomisation. |
+| **Spoofing:** cache poisoning with forged replies | forwarder | Done: random 16-bit query ID from `secrets`, a fresh socket (so a fresh OS-chosen source port) per upstream query, connected so other addresses are dropped, the reply's question must match ours exactly, and only records on the question's chain are kept (decision 12). Recursion adds a source port from `secrets`, 0x20 mixed case, bailiwick checks on glue and answers, and coalescing of identical questions (decisions 17, 18, 21). |
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
 | **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
@@ -100,6 +120,8 @@ flowchart LR
 ## Limitations
 
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
+- The resolver asks over IPv4 only, and skips truncated replies instead of retrying over TCP,
+  so a name whose servers are IPv6-only or whose answer needs TCP comes back SERVFAIL.
 - No EDNS(0), so UDP replies stay at the classic 512-byte limit.
 - No wildcards, and no TCP yet: a truncated reply tells the client to retry over TCP, which
   this server can't take until a later day.
