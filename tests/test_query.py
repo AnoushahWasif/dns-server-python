@@ -6,8 +6,8 @@ from pathlib import Path
 import pytest
 
 from app.main import serve
-from app.message import Header, Message, Question, Record, Type
-from app.query import ask, main, mixed_case, random_port_socket, record_text, show
+from app.message import Header, Message, Question, Record, Type, decode_name, encode_name
+from app.query import _in_callers_case, ask, main, mixed_case, random_port_socket, record_text, show
 from app.zone import load
 from tests.fakes import a
 
@@ -155,3 +155,23 @@ def test_a_server_that_lowercases_the_question_is_not_believed(upstreams):
     name = "abcdefghijklmnop.test"  # 16 letters: all-lowercase by chance is 1 in 65,536
     with pytest.raises(TimeoutError):
         ask(name, Type.A, *lower.address, timeout=0.3, randomise_case=True)
+
+
+def test_mixed_case_copied_from_our_question_is_undone_everywhere():
+    sent = "wWw.GiThUb.CoM"
+    reply = Message(
+        Header(id=1, qr=True),
+        [Question(sent)],
+        [
+            Record(sent, Type.CNAME, 1, 60, encode_name("GiThUb.CoM")),  # pointer into the question
+            Record("GiThUb.CoM", Type.A, 1, 60, bytes([192, 0, 2, 1])),
+        ],
+        [Record("GITHUB.COM", Type.NS, 1, 60, encode_name("ns.cdn.example"))],  # the server's own
+    )
+    fixed = _in_callers_case(reply, sent, "www.github.com")
+    assert fixed.questions[0].name == "www.github.com"
+    assert [r.name for r in fixed.answers] == ["www.github.com", "github.com"]
+    assert decode_name(fixed.answers[0].data, 0)[0] == "github.com"
+    # Only exact copies of what we sent are ours to undo; the server's own spelling stays.
+    assert fixed.authorities[0].name == "GITHUB.COM"
+    assert decode_name(fixed.authorities[0].data, 0)[0] == "ns.cdn.example"
