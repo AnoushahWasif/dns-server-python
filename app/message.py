@@ -234,9 +234,41 @@ class Record:
             raise FormatError("record cut off after its name")
         rtype, rclass, ttl, rdlength = struct.unpack_from("!2HIH", data, offset)
         offset += 10
-        if offset + rdlength > len(data):
+        end = offset + rdlength
+        if end > len(data):
             raise FormatError("RDATA runs past the end of the packet")
-        return cls(name, rtype, rclass, ttl, data[offset : offset + rdlength]), offset + rdlength
+        return cls(name, rtype, rclass, ttl, _expand_rdata(rtype, data, offset, end)), end
+
+
+NAME = "name"
+# The RDATA layouts that contain names: a name, or a number of fixed bytes.
+RDATA_SHAPES: dict[int, tuple[str | int, ...]] = {
+    Type.CNAME: (NAME,),
+    Type.NS: (NAME,),
+    Type.PTR: (NAME,),
+    Type.MX: (2, NAME),  # preference, exchange
+    Type.SOA: (NAME, NAME, 20),  # primary, mailbox, then serial and four timers
+}
+
+
+def _expand_rdata(rtype: int, data: bytes, start: int, end: int) -> bytes:
+    """RDATA with any compressed names written out in full, so a Record no longer needs the
+    packet it came from. Types not listed here never carry compressed names (RFC 3597)."""
+    if rtype not in RDATA_SHAPES:
+        return data[start:end]
+    out, pos = bytearray(), start
+    for part in RDATA_SHAPES[rtype]:
+        if part == NAME:
+            name, pos = decode_name(data, pos)
+            out += encode_name(name)
+        else:  # that many fixed bytes
+            out += data[pos : pos + part]
+            pos += part
+        if pos > end:
+            raise FormatError(f"{Type(rtype).name} data runs past its length")
+    if pos != end:
+        raise FormatError(f"{Type(rtype).name} data doesn't fill its length")
+    return bytes(out)
 
 
 @dataclass(frozen=True)
