@@ -4,10 +4,25 @@ import socket
 import sys
 from pathlib import Path
 
+from app.message import FormatError, Message, Rcode, Type
 from app.server import handle
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
+
+
+def describe(reply: bytes) -> str:
+    """name, type and result of a reply we built, for the query log."""
+    try:
+        message = Message.parse(reply)
+    except FormatError:
+        return "unreadable reply"
+    rcode = Rcode(message.header.rcode).name
+    if not message.questions:
+        return f"- - {rcode}"
+    question = message.questions[0]
+    qtype = Type(question.type).name if question.type in Type else str(question.type)
+    return f"{question.name} {qtype} {rcode}" + (" TC" if message.header.tc else "")
 
 
 def serve(host: str, port: int, zone: Zone | None = None) -> None:
@@ -26,7 +41,9 @@ def serve(host: str, port: int, zone: Zone | None = None) -> None:
                 log.exception("failed on a packet from %s", client[0])
                 continue
             if reply is None:
+                log.info("%s dropped (not a query)", client[0])
                 continue
+            log.info("%s %s", client[0], describe(reply))
             try:
                 sock.sendto(reply, client)
             except OSError as error:  # an unreachable client is its problem, not ours
