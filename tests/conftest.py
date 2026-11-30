@@ -7,8 +7,8 @@ from tests.fakes import FakeUpstream
 def upstreams():
     made = []
 
-    def make(reply):
-        made.append(FakeUpstream(reply))
+    def make(reply, **kwargs):
+        made.append(FakeUpstream(reply, **kwargs))
         return made[-1]
 
     yield make

@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from app.message import Header, Message, Rcode, Record, Type, encode_name
+from app.tcp import frame, read_message
 from app.zone import Zone
 
 Reply = Callable[[Message], Message | None]
@@ -16,13 +17,39 @@ Reply = Callable[[Message], Message | None]
 class FakeUpstream:
     """A DNS server on a local address that answers with whatever `reply` builds."""
 
-    def __init__(self, reply: Reply, host: str = "127.0.0.1", port: int = 0):
+    def __init__(
+        self, reply: Reply, host: str = "127.0.0.1", port: int = 0, tcp: Reply | None = None
+    ):
         self.reply = reply
         self.queries: list[Message] = []
+        self.tcp_queries: list[Message] = []
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((host, port))
         self.address = self.sock.getsockname()
         threading.Thread(target=self.run, daemon=True).start()
+        self.listener = None
+        if tcp is not None:  # also answer over TCP, on the same address and port
+            self.tcp_reply = tcp
+            self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            self.listener.bind(self.address)
+            self.listener.listen(8)
+            threading.Thread(target=self.run_tcp, daemon=True).start()
+
+    def run_tcp(self):
+        while True:
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            with conn:
+                packet = read_message(conn, 2)
+                if packet is None:
+                    continue
+                query = Message.parse(packet)
+                self.tcp_queries.append(query)
+                reply = self.tcp_reply(query)
+                if reply is not None:
+                    conn.sendall(frame(reply.to_bytes()))
 
     def run(self):
         while True:
@@ -40,6 +67,8 @@ class FakeUpstream:
 
     def close(self):
         self.sock.close()
+        if self.listener is not None:
+            self.listener.close()
 
 
 def a(name, last=1, ttl=300):
