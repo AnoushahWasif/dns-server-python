@@ -41,10 +41,11 @@ flowchart LR
    (truncated packet, label over 63 bytes, name over 255, compression pointer loop or forward
    pointer) raises `FormatError`, which the server turns into a FORMERR reply. An `IndexError`
    escaping the parser counts as a bug and has a test.
-3. **Compression pointers may only point backwards.** RFC 1035 only ever uses earlier
-   offsets, and allowing forward pointers is what makes loops possible. Pointing backwards
-   alone isn't enough (two names can point at each other's earlier parts), so a jump count
-   limit is kept too.
+3. **Every compression pointer must land before the run of labels it sits in.** "Point
+   backwards" alone isn't enough: a pointer at byte 18 back to byte 15 reads forward to 18
+   again and loops. Landing before where the current run started means each jump goes
+   strictly lower, so the walk always ends, and real packets still pass because compression
+   only ever refers to a name written earlier. No jump counter needed.
 4. **The `app/` package and port 2053 stay** from the starter, so the CodeCrafters tester can
    still run it.
 
