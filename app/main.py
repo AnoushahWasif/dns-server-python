@@ -41,16 +41,25 @@ class Limited:
                 self.dropped += 1
             else:
                 self.slipped += 1
+        self.report_if_due()
+
+    def report_if_due(self) -> None:
+        """Also called for replies that went out normally, so a flood that has stopped still
+        gets its summary. Nothing counted means nothing to do, without taking the lock."""
+        if not (self.dropped or self.slipped):
+            return
+        with self._lock:
             now = self.clock()
-            if now - self.since >= SUMMARY_EVERY:
-                log.warning(
-                    "rate limited in the last %.0fs: %d dropped, %d sent truncated",
-                    now - self.since,
-                    self.dropped,
-                    self.slipped,
-                )
-                self.dropped = self.slipped = 0
-                self.since = now
+            if now - self.since < SUMMARY_EVERY or not (self.dropped or self.slipped):
+                return
+            log.warning(
+                "rate limited in the last %.0fs: %d dropped, %d sent truncated",
+                now - self.since,
+                self.dropped,
+                self.slipped,
+            )
+            self.dropped = self.slipped = 0
+            self.since = now
 
 
 def describe(reply: bytes) -> str:
@@ -159,6 +168,7 @@ def serve(
                     if decision is Decision.SLIP and (reply := truncated_reply(packet)):
                         sock.sendto(reply, client)
                     return
+                limited.report_if_due()
                 reply = handle(packet, zone, forwarder, client[0], allow)
                 if reply is None:
                     log.info("%s dropped (not a query)", client[0])
