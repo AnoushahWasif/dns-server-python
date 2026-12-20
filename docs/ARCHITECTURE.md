@@ -20,7 +20,7 @@ code that can be read in an afternoon.
 | `app/server.py` | One query packet in, one reply packet out (or nothing). |
 | `app/main.py` | UDP and TCP on port 2053, and the query log. |
 | `app/tcp.py` | DNS over TCP framing (RFC 7766), with a deadline per message. |
-| `app/ratelimit.py` | Response rate limiting for UDP, per client network. |
+| `app/ratelimit.py` | Response rate limiting for UDP, per client network and response. |
 | `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
 | `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
 | `app/forwarder.py` | Names outside the zone, asked of upstream resolvers; only the question's chain is kept. |
@@ -124,7 +124,8 @@ flowchart LR
     rotates source addresses: 20 a second with bursts of 40 by default. Over the limit, every
     second reply "slips" out as an empty truncated reply (a real client retries over TCP,
     which can't be spoofed) and the rest are dropped. A burst of 200 queries from one client
-    got 41 answers, 78 truncated replies and 81 drops. TCP isn't rate limited.
+    got 41 answers, 78 truncated replies and 81 drops. TCP isn't rate limited. Decision 29
+    narrows the buckets to one per network and response.
 27. **Rate limiting is summed up in the log every 10 seconds**, never a line per dropped
     packet: under a flood, per-packet logging would be a second flood, onto the disk.
 28. **EDNS(0) raises the UDP limit to what the client says it takes, capped at 1232 bytes**
@@ -135,6 +136,16 @@ flowchart LR
     The cost: a 37-byte EDNS query can now draw a 1232-byte reply (about 33x, against about
     20x for 512 bytes from a 26-byte query). Rate limiting (decision 26) still caps the volume
     per client network, and ANY is still declined.
+29. **The rate limit is keyed on the response too**, as BIND's RRL does: an answer counts
+    against its name and type, every NXDOMAIN from a zone against that zone (so random names
+    can't each get a fresh bucket), every error against one shared bucket. One client asking
+    for many names, or a NAT full of them, is no longer limited as hard as a flood of one
+    name. A wider cap, 5x the rate by default (`--all-rate`), still holds all responses to a
+    network together, so rotating through real names can't multiply the volume without end.
+    The check moves after the reply is built, since the key comes from the reply: a flood now
+    costs a zone lookup per packet, and recursion for clients in `--allow`. Measured on 200
+    queries from one network: one name or random names 40 sent / 80 slipped / 80 dropped; 4
+    real names in turn 160 / 20 / 20.
 
 ## Threat model (STRIDE)
 
@@ -144,7 +155,7 @@ flowchart LR
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
 | **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
-| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes, or 1232 for EDNS clients (decision 28), with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), per-network response rate limiting with slip (decision 26). |
+| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes, or 1232 for EDNS clients (decision 28), with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), response rate limiting per network and response, with slip and a per-network cap (decisions 26, 29). |
 | **Elevation of privilege** | process | Unprivileged port 2053 by default, so it never needs root. |
 
 ## Limitations
@@ -154,3 +165,5 @@ flowchart LR
 - EDNS(0) is served to clients but not used upstream: the forwarder and resolver ask without an
   OPT record, so a big upstream answer still costs a TCP round trip. EDNS options are ignored.
 - No wildcards.
+- The rate limit is checked after the reply is built, so a spoofed flood still costs a
+  lookup per packet, and recursion if its source is inside an `--allow` network.
