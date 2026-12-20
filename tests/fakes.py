@@ -24,7 +24,8 @@ class FakeUpstream:
         self.reply = reply
         self.queries: list[Message] = []
         self.tcp_queries: list[Message] = []
-        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.sock = socket.socket(self.family, socket.SOCK_DGRAM)
         self.sock.bind((host, port))
         self.address = self.sock.getsockname()
         threading.Thread(target=self.run, daemon=True).start()
@@ -35,7 +36,7 @@ class FakeUpstream:
     def serve_tcp(self, reply: Reply) -> None:
         """Also answer over TCP, on the same address and port."""
         self.tcp_reply = reply
-        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener = socket.socket(self.family, socket.SOCK_STREAM)
         self.listener.bind(self.address)
         self.listener.listen(8)
         threading.Thread(target=self.run_tcp, daemon=True).start()
@@ -121,6 +122,19 @@ def authoritative(zone: Zone, delay: float = 0.0) -> Reply:
         return Message(
             replace(header, rcode=found.rcode), query.questions, found.answers, found.authorities
         )
+
+    return reply
+
+
+def serving(*replies: tuple[str, Reply]) -> Reply:
+    """One server for several zones: each query goes to the deepest zone above its name."""
+
+    def reply(query: Message) -> Message | None:
+        name = query.questions[0].name.lower().rstrip(".")
+        for origin, answer in sorted(replies, key=lambda r: -len(r[0])):
+            if name == origin or name.endswith("." + origin):
+                return answer(query)
+        return replies[0][1](query)  # REFUSED, from a zone it isn't in
 
     return reply
 
