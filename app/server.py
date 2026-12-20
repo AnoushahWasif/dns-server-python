@@ -5,7 +5,20 @@ import struct
 from dataclasses import replace
 from typing import Protocol
 
-from app.message import Class, FormatError, Header, Message, Question, Rcode, Record, Type
+from app.message import (
+    EDNS_PAYLOAD,
+    Class,
+    Edns,
+    FormatError,
+    Header,
+    Message,
+    Question,
+    Rcode,
+    Record,
+    Type,
+    find_edns,
+    opt_record,
+)
 from app.zone import Answer, Zone
 
 
@@ -39,19 +52,35 @@ def as_asked(question: Question, records: list[Record]) -> list[Record]:
 
 
 def error_reply(
-    query: Header, rcode: Rcode, message: Message | None = None, ra: bool = False
+    query: Header,
+    rcode: Rcode,
+    message: Message | None = None,
+    ra: bool = False,
+    opt: list[Record] | None = None,
 ) -> bytes:
-    header = Header(id=query.id, qr=True, opcode=query.opcode, rd=query.rd, ra=ra, rcode=rcode)
-    return Message(header, message.questions if message else []).to_bytes()
+    header = Header(
+        id=query.id, qr=True, opcode=query.opcode, rd=query.rd, ra=ra, rcode=rcode & 0xF
+    )
+    return Message(header, message.questions if message else [], [], [], opt or []).to_bytes()
 
 
-def fit(reply: Message, limit: int = UDP_LIMIT) -> bytes:
+def fit(reply: Message, limit: int = UDP_LIMIT, opt: list[Record] | None = None) -> bytes:
     """The reply, or if it's too long, just the question with TC set, which tells a UDP client
-    to ask again over TCP. Never a partial answer: a resolver might cache it."""
-    data = reply.to_bytes()
+    to ask again over TCP. Never a partial answer: a resolver might cache it. `opt` (our OPT
+    record, for an EDNS query) is kept in both, as RFC 6891 asks."""
+    opt = opt or []
+    data = replace(reply, additionals=[*reply.additionals, *opt]).to_bytes()
     if len(data) <= limit:
         return data
-    return Message(replace(reply.header, tc=True), reply.questions).to_bytes()
+    return Message(replace(reply.header, tc=True), reply.questions, [], [], opt).to_bytes()
+
+
+def udp_limit(edns: Edns | None) -> int:
+    """How big a UDP reply may be: what the client says it takes, between 512 and our cap.
+    The cap keeps replies under common path MTUs, so they aren't fragmented."""
+    if edns is None:
+        return UDP_LIMIT
+    return max(UDP_LIMIT, min(edns.payload, EDNS_PAYLOAD))
 
 
 def truncated_reply(packet: bytes) -> bytes | None:
@@ -63,9 +92,13 @@ def truncated_reply(packet: bytes) -> bytes | None:
         return None
     if query.header.qr:
         return None
+    try:
+        opt = [opt_record()] if find_edns(query) else []
+    except FormatError:
+        opt = []
     h = query.header
     return Message(
-        Header(id=h.id, qr=True, opcode=h.opcode, tc=True, rd=h.rd), query.questions
+        Header(id=h.id, qr=True, opcode=h.opcode, tc=True, rd=h.rd), query.questions, [], [], opt
     ).to_bytes()
 
 
@@ -79,7 +112,8 @@ def handle(
 ) -> bytes | None:
     """The reply to send, or None to send nothing. Names in the zone are answered for anyone;
     everything else is forwarded only for clients in `allow`, since an open resolver is a
-    tool for amplification attacks on third parties."""
+    tool for amplification attacks on third parties. `limit` is the transport's own limit:
+    UDP_LIMIT means UDP, where an EDNS query may raise it."""
     if len(packet) < 2:
         return None  # not even an ID to answer to
     try:
@@ -93,24 +127,34 @@ def handle(
         message = Message.parse(packet)
     except FormatError:
         return error_reply(header, Rcode.FORMERR)
+    try:
+        edns = find_edns(message)
+    except FormatError:
+        return error_reply(header, Rcode.FORMERR)
+    opt = [opt_record()] if edns else []
+    if edns and edns.version != 0:  # we only speak EDNS version 0
+        return error_reply(header, Rcode.BADVERS, message, opt=[opt_record(Rcode.BADVERS)])
+    if limit == UDP_LIMIT:
+        limit = udp_limit(edns)
     if header.opcode != QUERY:
-        return error_reply(header, Rcode.NOTIMP, message)
+        return error_reply(header, Rcode.NOTIMP, message, opt=opt)
     if len(message.questions) != 1:
-        return error_reply(header, Rcode.FORMERR)  # in practice nobody sends more than one
+        # in practice nobody sends more than one
+        return error_reply(header, Rcode.FORMERR, opt=opt)
     (question,) = message.questions
     recursion = forwarder is not None and allowed(client, allow)
     if question.type == Type.ANY:
         # RFC 8482 lets servers decline ANY; a tiny query with a huge reply is the classic
         # amplification attack.
-        return error_reply(header, Rcode.NOTIMP, message, recursion)
+        return error_reply(header, Rcode.NOTIMP, message, recursion, opt)
     if question.cls != Class.IN:
-        return error_reply(header, Rcode.REFUSED, message, recursion)
+        return error_reply(header, Rcode.REFUSED, message, recursion, opt)
     reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
     if zone is not None and zone.contains(question.name):
         cut = zone.delegation(question.name)
         if cut is not None:  # handed to a child zone: a referral, not an answer
             ns, glue = cut
-            return fit(Message(reply_header, message.questions, [], ns, glue), limit)
+            return fit(Message(reply_header, message.questions, [], ns, glue), limit, opt)
         found = zone.lookup(question.name, question.type)
         reply_header = replace(reply_header, aa=True, rcode=found.rcode)
         answers = found.answers
@@ -119,5 +163,6 @@ def handle(
         reply_header = replace(reply_header, rcode=found.rcode)
         answers = as_asked(question, found.answers)
     else:
-        return error_reply(header, Rcode.REFUSED, message, recursion)
-    return fit(Message(reply_header, message.questions, answers, found.authorities), limit)
+        return error_reply(header, Rcode.REFUSED, message, recursion, opt)
+    reply = Message(reply_header, message.questions, answers, found.authorities)
+    return fit(reply, limit, opt)
