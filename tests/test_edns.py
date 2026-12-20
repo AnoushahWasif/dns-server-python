@@ -21,6 +21,7 @@ from app.message import (
 )
 from app.server import TCP_LIMIT, UDP_LIMIT, handle, truncated_reply, udp_limit
 from app.zone import parse
+from tests.fakes import udp_round_trip
 
 # Five TXT records of about 210 bytes: too big for 512, fits in 1232.
 BIG = parse("$TTL 60\n" + "".join(f'@ IN TXT "{i:03d}{"x" * 200}"\n' for i in range(5)), "big.test")
@@ -166,17 +167,9 @@ def test_a_real_udp_client_gets_the_bigger_reply():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    threading.Thread(target=serve, args=("127.0.0.1", port, BIG), daemon=True).start()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-        client.settimeout(0.2)
-        for _ in range(20):  # the server thread may not be bound yet
-            client.sendto(query(opt(4096)).to_bytes(), ("127.0.0.1", port))
-            try:
-                data, _ = client.recvfrom(4096)
-                break
-            except (TimeoutError, ConnectionResetError):
-                continue
-        else:
-            raise AssertionError("no reply")
+    threading.Thread(
+        target=serve, args=("127.0.0.1", port, BIG), kwargs={"tcp": False}, daemon=True
+    ).start()
+    data = udp_round_trip(query(opt(4096)).to_bytes(), port, 4096)
     reply = Message.parse(data)
     assert not reply.header.tc and len(reply.answers) == 5 and len(data) > UDP_LIMIT

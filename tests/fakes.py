@@ -123,3 +123,18 @@ def authoritative(zone: Zone, delay: float = 0.0) -> Reply:
         )
 
     return reply
+
+
+def udp_round_trip(packet: bytes, port: int, size: int = 512, wait: float = 10.0) -> bytes:
+    """Send `packet` to a server that is still starting until it answers. The wait is long
+    because on Windows creating the server's socket alone has taken over 4 seconds."""
+    deadline = time.monotonic() + wait
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
+        client.settimeout(0.2)
+        while time.monotonic() < deadline:
+            client.sendto(packet, ("127.0.0.1", port))
+            try:
+                return client.recvfrom(size)[0]
+            except (TimeoutError, ConnectionResetError):  # not listening yet
+                continue
+    raise AssertionError("no reply")
