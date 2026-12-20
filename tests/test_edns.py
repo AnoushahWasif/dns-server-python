@@ -2,9 +2,11 @@
 
 import socket
 import threading
+from dataclasses import replace
 
 import pytest
 
+from app.forwarder import Forwarder
 from app.main import serve
 from app.message import (
     EDNS_PAYLOAD,
@@ -19,6 +21,7 @@ from app.message import (
     find_edns,
     opt_record,
 )
+from app.query import ask_untruncated
 from app.server import TCP_LIMIT, UDP_LIMIT, handle, truncated_reply, udp_limit
 from app.zone import parse
 from tests.fakes import udp_round_trip
@@ -173,3 +176,70 @@ def test_a_real_udp_client_gets_the_bigger_reply():
     data = udp_round_trip(query(opt(4096)).to_bytes(), port, 4096)
     reply = Message.parse(data)
     assert not reply.header.tc and len(reply.answers) == 5 and len(data) > UDP_LIMIT
+
+
+# The client side: EDNS(0) on our own queries to upstreams.
+
+
+def big_answer(edns_ok: bool = True, formerr_has_opt: bool = False):
+    """An upstream with the BIG zone: whole over UDP only for an EDNS query (and over TCP),
+    truncated otherwise. Without `edns_ok` it's an old server: FORMERR for any OPT."""
+
+    def reply(q: Message, tcp: bool = False) -> Message:
+        header = Header(id=q.header.id, qr=True)
+        has_opt = find_edns(q) is not None
+        if has_opt and not edns_ok:
+            extra = [opt_record()] if formerr_has_opt else []
+            return Message(replace(header, rcode=Rcode.FORMERR), q.questions, additionals=extra)
+        answers = BIG.lookup("big.test", Type.TXT).answers
+        if not (has_opt or tcp):
+            return Message(replace(header, tc=True), q.questions)
+        return Message(header, q.questions, answers, additionals=[opt_record()] if has_opt else [])
+
+    return reply
+
+
+def serve_big(upstreams, **kwargs):
+    reply = big_answer(**kwargs)
+    return upstreams(reply, tcp=lambda q: reply(q, tcp=True))
+
+
+def test_our_queries_carry_an_opt_record_for_1232_bytes(upstreams):
+    up = serve_big(upstreams)
+    ask_untruncated("big.test", Type.TXT, *up.address, timeout=1)
+    assert find_edns(up.queries[0]) == Edns(payload=EDNS_PAYLOAD, version=0)
+
+
+def test_a_big_upstream_answer_comes_whole_over_udp_without_tcp(upstreams):
+    up = serve_big(upstreams)
+    reply = ask_untruncated("big.test", Type.TXT, *up.address, timeout=1)
+    assert len(reply.answers) == 5 and not reply.header.tc
+    assert up.tcp_queries == []  # before: truncated at 512, then a TCP round trip
+
+
+def test_an_old_server_gets_asked_again_without_edns(upstreams):
+    up = serve_big(upstreams, edns_ok=False)
+    reply = ask_untruncated("big.test", Type.TXT, *up.address, timeout=1)
+    assert len(reply.answers) == 5
+    assert [find_edns(q) is not None for q in up.queries] == [True, False]
+    # and the TCP retry for the truncated answer doesn't try EDNS again either
+    assert [find_edns(q) for q in up.tcp_queries] == [None]
+
+
+def test_formerr_from_a_server_that_speaks_edns_is_not_retried(upstreams):
+    up = serve_big(upstreams, edns_ok=False, formerr_has_opt=True)
+    reply = ask_untruncated("big.test", Type.TXT, *up.address, timeout=1)
+    assert reply.header.rcode == Rcode.FORMERR and len(up.queries) == 1
+
+
+def test_a_silent_server_is_not_asked_again_without_edns(upstreams):
+    up = upstreams(lambda q: None)
+    with pytest.raises(TimeoutError):
+        ask_untruncated("big.test", Type.TXT, *up.address, timeout=0.3)
+    assert len(up.queries) == 1  # Flag Day 2019: silence isn't "try without EDNS"
+
+
+def test_the_forwarder_gets_the_big_answer_in_one_udp_round_trip(upstreams):
+    up = serve_big(upstreams)
+    answer = Forwarder([up.address], timeout=1).resolve(Question("big.test", Type.TXT))
+    assert len(answer.answers) == 5 and len(up.queries) == 1 and up.tcp_queries == []
