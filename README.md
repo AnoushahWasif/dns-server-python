@@ -21,7 +21,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
 | TCP (RFC 7766) with connection limits; truncated upstream replies refetched over TCP | done |
-| Response rate limiting per client network, with slip | done |
+| Response rate limiting per client network and response (like BIND's RRL), with slip | done |
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS | done |
 
 ## Quick start
@@ -32,7 +32,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 246 tests
+uv run pytest                                                 # 259 tests
 ```
 
 ```
@@ -86,9 +86,12 @@ secrets an attacker who can't see the traffic has to guess, and each reply is ch
 
 And on the other side, so the server can't be used against someone else: ANY is declined,
 UDP replies stop at 512 bytes (1232 for a client that sends EDNS(0)), and replies are rate
-limited per client network. A burst of
-200 queries from one client got 41 answers, 78 empty truncated replies (a real client
-retries over TCP) and 81 drops.
+limited per client network and response. A burst of 200 queries for one name got 40
+answers, 80 empty truncated replies (a real client retries over TCP) and 80 drops. Random
+made-up names don't get round it, since every NXDOMAIN from a zone shares one bucket: the
+same 40/80/80. Asking for 4 real names 50 times each got 160 answers, which is the price of
+not limiting a busy network as hard as a flood; a wider cap of 100 replies a second per
+network still holds.
 
 Each row has a test with a hostile fake server, on a small internet of fake root, TLD and
 zone servers running on 127.0.0.2 to 127.0.0.7.
@@ -134,7 +137,7 @@ app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/tcp.py        TCP framing with a deadline per message
-app/ratelimit.py  response rate limiting per client network
+app/ratelimit.py  response rate limiting per client network and response
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
