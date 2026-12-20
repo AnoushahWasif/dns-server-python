@@ -125,3 +125,107 @@ def test_the_same_question_truncated_over_udp_and_whole_over_tcp(full_server):
     tcp = ask("big.test", Type.TXT, "127.0.0.1", full_server, tcp=True)
     assert udp.header.tc and udp.answers == []
     assert not tcp.header.tc and len(tcp.answers) == 5
+
+
+def test_idle_connections_take_no_threads():
+    sock, port = start(max_connections=300, idle=5)
+    time.sleep(0.1)
+    before = threading.active_count()
+    conns = [socket.create_connection(("127.0.0.1", port), timeout=2) for _ in range(200)]
+    time.sleep(0.2)
+    assert threading.active_count() == before  # the old loop needed 200 more
+    conns[-1].sendall(frame(query(id_=7)))
+    assert Message.parse(read_message(conns[-1], 2)).header.id == 7
+    for conn in conns:
+        conn.close()
+    sock.close()
+
+
+def test_a_slow_answer_does_not_hold_up_other_connections():
+    release = threading.Event()
+
+    def respond(packet, client):
+        if Message.parse(packet).header.id == 1:
+            release.wait(2)  # an upstream taking its time
+        return handle(packet, BIG, limit=TCP_LIMIT)
+
+    sock, port = start(respond)
+    with (
+        socket.create_connection(("127.0.0.1", port), timeout=2) as slow,
+        socket.create_connection(("127.0.0.1", port), timeout=2) as quick,
+    ):
+        slow.sendall(frame(query(id_=1)))
+        quick.sendall(frame(query(id_=2)))
+        assert Message.parse(read_message(quick, 1)).header.id == 2
+        release.set()
+        assert Message.parse(read_message(slow, 2)).header.id == 1
+    sock.close()
+
+
+def test_a_client_that_closes_its_side_still_gets_every_reply():
+    sock, port = start()
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as conn:
+        conn.sendall(frame(query(id_=1)) + frame(query(id_=2)) + frame(query(id_=3)))
+        conn.shutdown(socket.SHUT_WR)
+        ids = [Message.parse(read_message(conn, 2)).header.id for _ in range(3)]
+        assert read_message(conn, 2) is None  # then the server hangs up
+    sock.close()
+    assert ids == [1, 2, 3]
+
+
+def test_a_message_dribbled_in_byte_by_byte_still_counts_against_idle():
+    sock, port = start(idle=0.4)
+    data = frame(query())
+    started = time.monotonic()
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as conn, pytest.raises(OSError):
+        for byte in data:  # a byte every 0.1s: each recv is quick, the message isn't
+            conn.sendall(bytes([byte]))
+            time.sleep(0.1)
+        read_message(conn, 2)
+    sock.close()
+    assert time.monotonic() - started < 2
+
+
+def test_a_message_split_over_several_sends_is_put_back_together():
+    sock, port = start()
+    data = frame(query(id_=5))
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as conn:
+        for part in (data[:1], data[1:3], data[3:10], data[10:]):
+            conn.sendall(part)
+            time.sleep(0.02)
+        assert Message.parse(read_message(conn, 2)).header.id == 5
+    sock.close()
+
+
+def test_a_crash_answering_closes_that_connection_and_nothing_else():
+    def respond(packet, client):
+        if Message.parse(packet).header.id == 666:
+            raise RuntimeError("bug")
+        return handle(packet, BIG, limit=TCP_LIMIT)
+
+    sock, port = start(respond)
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as bad:
+        bad.sendall(frame(query(id_=666)))
+        assert read_message(bad, 2) is None
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as good:
+        good.sendall(frame(query(id_=2)))
+        assert Message.parse(read_message(good, 2)).header.id == 2
+    sock.close()
+
+
+def test_nothing_to_say_hangs_up():
+    sock, port = start(lambda packet, client: None)
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as conn:
+        conn.sendall(frame(query()))
+        assert read_message(conn, 2) is None
+    sock.close()
+
+
+def test_closing_the_listener_stops_the_loop():
+    sock = listener()
+    thread = threading.Thread(target=serve_tcp, args=(sock, lambda p, c: None), daemon=True)
+    thread.start()
+    time.sleep(0.1)
+    sock.close()
+    thread.join(3)
+    assert not thread.is_alive()
