@@ -19,7 +19,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Name compression when building, truncation (TC) over 512 bytes | done |
 | A small dig-like client | done |
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
-| Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
+| Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits, IPv6 nameservers | done |
 | TCP (RFC 7766) on one selector loop, with connection limits; truncated upstream replies refetched over TCP | done |
 | Response rate limiting per client network and response (like BIND's RRL), with slip | done |
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS | done |
@@ -32,7 +32,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 267 tests
+uv run pytest                                                 # 273 tests
 ```
 
 ```
@@ -150,7 +150,8 @@ tests/
 ## Limitations
 
 - No DNSSEC validation, in forwarding or recursion.
-- Recursion is IPv4 only.
+- IPv6 nameservers are tested on `::1` only: this laptop has no IPv6 route, so there's been no
+  live lookup through one. The root hints are IPv4 only, and `--forward` takes IPv4 upstreams.
 - No DNSSEC, no wildcards, no zone transfers.
 - EDNS(0) is only on the client side of the server: queries to upstreams and to other
   nameservers don't send an OPT record, so a big upstream answer still comes over TCP.
