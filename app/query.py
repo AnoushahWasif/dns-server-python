@@ -21,6 +21,7 @@ from app.message import (
     Record,
     Type,
     decode_name,
+    opt_record,
     rename_record,
 )
 from app.tcp import frame, read_message
@@ -69,14 +70,18 @@ def ask(
     recursion: bool = True,
     randomise_case: bool = False,
     tcp: bool = False,
+    edns: bool = False,
 ) -> Message:
     """Send one query and wait for its reply. Anything that isn't the reply to this exact
     query (another ID, another question, not a reply, not DNS) is ignored, not trusted.
     With `randomise_case`, the name goes out in 0x20 mixed case and the reply has to echo it;
     records for that name come back in the caller's spelling. Over TCP the reply is never
-    truncated, and a reply that doesn't match is an error (the connection is to one server)."""
+    truncated, and a reply that doesn't match is an error (the connection is to one server).
+    With `edns`, the query carries an OPT record saying we take UDP replies up to 1232 bytes."""
     sent = mixed_case(name) if randomise_case else name
-    query = Message(Header(id=secrets.randbelow(1 << 16), rd=recursion), [Question(sent, qtype)])
+    header = Header(id=secrets.randbelow(1 << 16), rd=recursion)
+    opt = [opt_record()] if edns else []
+    query = Message(header, [Question(sent, qtype)], additionals=opt)
     if tcp:
         with socket.create_connection((server, port), timeout=timeout) as conn:
             conn.sendall(frame(query.to_bytes()))
@@ -115,13 +120,25 @@ def ask_untruncated(
     recursion: bool = True,
     randomise_case: bool = False,
 ) -> Message:
-    """Ask over UDP; if the reply is truncated, ask the same server again over TCP, where it
-    can send the whole answer. A broken TCP reply is an OSError like any other failure."""
-    reply = ask(name, qtype, server, port, timeout, recursion, randomise_case)
+    """Ask over UDP with EDNS(0); if the reply is still truncated, ask the same server again
+    over TCP, where it can send the whole answer. A broken TCP reply is an OSError like any
+    other failure.
+
+    A server without EDNS answers FORMERR or NOTIMP, and is asked once more without it. A
+    server that doesn't answer at all isn't: since DNS Flag Day 2019, silence is not taken as
+    "try without EDNS"."""
+    args = (name, qtype, server, port, timeout, recursion, randomise_case)
+    edns = True
+    reply = ask(*args, edns=edns)
+    # with an OPT of its own, the server does speak EDNS: the error is about something else
+    has_opt = any(r.type == Type.OPT for r in reply.additionals)
+    if reply.header.rcode in (Rcode.FORMERR, Rcode.NOTIMP) and not has_opt:
+        edns = False
+        reply = ask(*args, edns=edns)
     if not reply.header.tc:
         return reply
     try:
-        return ask(name, qtype, server, port, timeout, recursion, randomise_case, tcp=True)
+        return ask(*args, tcp=True, edns=edns)
     except FormatError as error:
         raise ConnectionError(f"unreadable tcp reply from {server}:{port}: {error}") from None
 

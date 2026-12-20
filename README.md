@@ -22,7 +22,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits, IPv6 nameservers | done |
 | TCP (RFC 7766) on one selector loop, with connection limits; truncated upstream replies refetched over TCP | done |
 | Response rate limiting per client network and response (like BIND's RRL), with slip | done |
-| EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS | done |
+| EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS, and on upstream queries | done |
 
 ## Quick start
 
@@ -32,7 +32,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 273 tests
+uv run pytest                                                 # 279 tests
 ```
 
 ```
@@ -153,9 +153,7 @@ tests/
 - IPv6 nameservers are tested on `::1` only: this laptop has no IPv6 route, so there's been no
   live lookup through one. The root hints are IPv4 only, and `--forward` takes IPv4 upstreams.
 - No DNSSEC, no wildcards, no zone transfers.
-- EDNS(0) is only on the client side of the server: queries to upstreams and to other
-  nameservers don't send an OPT record, so a big upstream answer still comes over TCP.
-  EDNS options (cookies, padding, client subnet) are ignored.
+- EDNS options (cookies, padding, client subnet) are ignored, both ways.
 - At most 500 TCP connections at once. On Windows the selector is `select()`, which takes
   at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
