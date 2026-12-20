@@ -284,11 +284,12 @@ def test_a_flooding_client_gets_one_answer_then_slips_and_drops(monkeypatch):
     fake.incoming = [(QUERY, ("203.0.113.9", 53))] * 5
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
     limiter = RateLimiter(rate=0.001, burst=1, slip=2)
-    with pytest.raises(KeyboardInterrupt):
-        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=1, limiter=limiter)
+    with pytest.raises(KeyboardInterrupt):  # 8 slots, so none of the 5 is shed as busy
+        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=2, limiter=limiter)
     replies = [Message.parse(data) for data in fake.calls]
-    # 1 answer, then drop, slip, drop, slip: three packets out of five
-    assert [r.header.tc for r in replies] == [False, True, True]
+    # 1 answer, then drop, slip, drop, slip: three packets out of five, in any order
+    assert sorted(r.header.tc for r in replies) == [False, True, True]
+    replies.sort(key=lambda r: r.header.tc)
     assert replies[0].header.rcode == Rcode.REFUSED  # example.com isn't in the zone
 
 
