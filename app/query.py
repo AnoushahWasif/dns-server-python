@@ -33,23 +33,30 @@ def mixed_case(name: str) -> str:
     return "".join(c.upper() if secrets.randbits(1) else c.lower() for c in name)
 
 
-def random_port_socket(attempts: int = 10) -> socket.socket:
+def family_of(server: str) -> socket.AddressFamily:
+    return socket.AF_INET6 if ":" in server else socket.AF_INET
+
+
+def random_port_socket(
+    family: socket.AddressFamily = socket.AF_INET, attempts: int = 10
+) -> socket.socket:
     """A UDP socket on a source port picked with `secrets`, not left to the OS: the port is
     the other secret (16 bits) an off-path attacker has to guess.
 
     Bound on all interfaces because the route to the server decides which one is used. It's
     a client socket, connected to one server straight after, so nothing else can reach it."""
+    anywhere = "::" if family == socket.AF_INET6 else "0.0.0.0"  # noqa: S104
     for _ in range(attempts):
         # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock = socket.socket(family, socket.SOCK_DGRAM)
         try:
-            sock.bind(("0.0.0.0", 1024 + secrets.randbelow(65536 - 1024)))  # noqa: S104
+            sock.bind((anywhere, 1024 + secrets.randbelow(65536 - 1024)))
             return sock
         except OSError:  # in use: try another
             sock.close()
     # nosemgrep: python.lang.security.audit.network.bind.avoid-bind-to-all-interfaces
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", 0))  # noqa: S104 - the OS's choice, rather than failing outright
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    sock.bind((anywhere, 0))  # the OS's choice, rather than failing outright
     return sock
 
 
@@ -81,7 +88,7 @@ def ask(
             raise ConnectionError(f"{server}:{port} sent a reply to some other question")
         return _in_callers_case(reply, sent, name) if randomise_case else reply
     deadline = time.monotonic() + timeout
-    with random_port_socket() as sock:
+    with random_port_socket(family_of(server)) as sock:
         sock.connect((server, port))  # the OS drops datagrams from any other address
         sock.send(query.to_bytes())
         while (left := deadline - time.monotonic()) > 0:
