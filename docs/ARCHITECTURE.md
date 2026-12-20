@@ -19,7 +19,7 @@ code that can be read in an afternoon.
 | `app/zone.py` | A zone read from a master file, and authoritative lookups in it. |
 | `app/server.py` | One query packet in, one reply packet out (or nothing). |
 | `app/main.py` | UDP and TCP on port 2053, and the query log. |
-| `app/tcp.py` | DNS over TCP framing (RFC 7766), with a deadline per message. |
+| `app/tcp.py` | DNS over TCP framing (RFC 7766), and the selector loop that serves TCP clients. |
 | `app/ratelimit.py` | Response rate limiting for UDP, per client network and response. |
 | `app/query.py` | A small dig-like client; the forwarder uses its `ask`. |
 | `app/cache.py` | Answers kept for their TTL, negative answers for the SOA minimum, LRU-capped. |
@@ -113,7 +113,7 @@ flowchart LR
 23. **TCP is served alongside UDP, with three limits**: at most 64 open connections (new ones
     past that are closed at once), 10 seconds idle between messages, and a deadline for each
     whole message rather than for each read, so a client dribbling a byte every few seconds
-    (slowloris) still gets cut off.
+    (slowloris) still gets cut off. Decision 30 replaces the thread per connection.
 24. **A truncated upstream reply is fetched again from the same server over TCP**, in both
     the forwarder and the resolver. Over TCP the server's own replies are never truncated.
 
@@ -146,6 +146,16 @@ flowchart LR
     costs a zone lookup per packet, and recursion for clients in `--allow`. Measured on 200
     queries from one network: one name or random names 40 sent / 80 slipped / 80 dropped; 4
     real names in turn 160 / 20 / 20.
+30. **TCP is served by one thread with a selector, not a thread per connection.** Only
+    complete queries go to a pool of 8 workers, since answering can mean waiting on an
+    upstream; a slow answer holds up its own connection and nobody else's. Each connection
+    has one query out at a time and gets its replies in order, and isn't read from while a
+    query is out, so a client can't queue up unbounded work. The idle limit now covers both
+    sending the next message and reading the last reply, so a client that stops reading is
+    cut off too. Idle connections cost memory, not threads, so the cap went from 64 to 500:
+    measured on Windows, 450 idle connections ran on 3 threads in all, and a query on the
+    450th was answered in 3 ms. Not above about 510, because Windows' `select()` takes at
+    most 512 sockets.
 
 ## Threat model (STRIDE)
 
@@ -155,7 +165,7 @@ flowchart LR
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
 | **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
-| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes, or 1232 for EDNS clients (decision 28), with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), response rate limiting per network and response, with slip and a per-network cap (decisions 26, 29). |
+| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes, or 1232 for EDNS clients (decision 28), with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), TCP connections capped and idle ones closed without holding a thread (decisions 23, 30), response rate limiting per network and response, with slip and a per-network cap (decisions 26, 29). |
 | **Elevation of privilege** | process | Unprivileged port 2053 by default, so it never needs root. |
 
 ## Limitations
