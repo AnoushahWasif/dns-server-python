@@ -12,7 +12,7 @@ from app.message import Header, Message, Question, Rcode, Type
 from app.ratelimit import Decision, RateLimiter
 from app.server import LOOPBACK, allowed, handle, truncated_reply
 from app.zone import load, parse
-from tests.fakes import a, answering
+from tests.fakes import a, answering, udp_round_trip
 
 QUERY = Message(Header(id=0x1234, rd=True), [Question("example.com")]).to_bytes()
 
@@ -63,18 +63,11 @@ def test_the_server_answers_over_real_udp():
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    threading.Thread(target=serve, args=("127.0.0.1", port), daemon=True).start()
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
-        client.settimeout(0.2)
-        for _ in range(20):  # the server thread may not be bound yet
-            client.sendto(QUERY, ("127.0.0.1", port))
-            try:
-                data, _ = client.recvfrom(512)
-                break
-            except (TimeoutError, ConnectionResetError):  # not listening yet
-                continue
-        else:
-            raise AssertionError("no reply")
+    # UDP only: the port is free for UDP, but may be taken for TCP, which would stop serve()
+    threading.Thread(
+        target=serve, args=("127.0.0.1", port), kwargs={"tcp": False}, daemon=True
+    ).start()
+    data = udp_round_trip(QUERY, port)
     assert Message.parse(data).header.id == 0x1234
 
 
@@ -291,11 +284,12 @@ def test_a_flooding_client_gets_one_answer_then_slips_and_drops(monkeypatch):
     fake.incoming = [(QUERY, ("203.0.113.9", 53))] * 5
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
     limiter = RateLimiter(rate=0.001, burst=1, slip=2)
-    with pytest.raises(KeyboardInterrupt):
-        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=1, limiter=limiter)
+    with pytest.raises(KeyboardInterrupt):  # 8 slots, so none of the 5 is shed as busy
+        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=2, limiter=limiter)
     replies = [Message.parse(data) for data in fake.calls]
-    # 1 answer, then drop, slip, drop, slip: three packets out of five
-    assert [r.header.tc for r in replies] == [False, True, True]
+    # 1 answer, then drop, slip, drop, slip: three packets out of five, in any order
+    assert sorted(r.header.tc for r in replies) == [False, True, True]
+    replies.sort(key=lambda r: r.header.tc)
     assert replies[0].header.rcode == Rcode.REFUSED  # example.com isn't in the zone
 
 

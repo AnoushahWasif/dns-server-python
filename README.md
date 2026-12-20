@@ -20,7 +20,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | A small dig-like client | done |
 | Forwarding to upstream resolvers, TTL cache, poisoned extras dropped | done |
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
-| TCP (RFC 7766) with connection limits; truncated upstream replies refetched over TCP | done |
+| TCP (RFC 7766) on one selector loop, with connection limits; truncated upstream replies refetched over TCP | done |
 | Response rate limiting per client network and response (like BIND's RRL), with slip | done |
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS | done |
 
@@ -32,7 +32,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 259 tests
+uv run pytest                                                 # 267 tests
 ```
 
 ```
@@ -136,7 +136,7 @@ app/message.py    the wire format: parse and build
 app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
-app/tcp.py        TCP framing with a deadline per message
+app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
@@ -155,6 +155,8 @@ tests/
 - EDNS(0) is only on the client side of the server: queries to upstreams and to other
   nameservers don't send an OPT record, so a big upstream answer still comes over TCP.
   EDNS options (cookies, padding, client subnet) are ignored.
+- At most 500 TCP connections at once. On Windows the selector is `select()`, which takes
+  at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used
   to amplify attacks on other people.
