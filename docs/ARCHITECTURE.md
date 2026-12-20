@@ -127,6 +127,14 @@ flowchart LR
     got 41 answers, 78 truncated replies and 81 drops. TCP isn't rate limited.
 27. **Rate limiting is summed up in the log every 10 seconds**, never a line per dropped
     packet: under a flood, per-packet logging would be a second flood, onto the disk.
+28. **EDNS(0) raises the UDP limit to what the client says it takes, capped at 1232 bytes**
+    (the DNS flag day 2020 value, which stays under common path MTUs so replies aren't
+    fragmented) and never below 512. Every reply to an EDNS query carries our own OPT record,
+    truncated and error replies included (RFC 6891 7). A version other than 0 gets BADVERS; two
+    OPT records, or one outside the additional section or not owned by the root, get FORMERR.
+    The cost: a 37-byte EDNS query can now draw a 1232-byte reply (about 33x, against about
+    20x for 512 bytes from a 26-byte query). Rate limiting (decision 26) still caps the volume
+    per client network, and ANY is still declined.
 
 ## Threat model (STRIDE)
 
@@ -136,12 +144,13 @@ flowchart LR
 | **Tampering:** crafted packets that crash or hang the parser | `message.py` | Length checks on every read, compression limits (decision 3), fuzz-style tests with random bytes. |
 | **Repudiation** | server | One log line per query: client, name, type, answer code. No query bodies kept. |
 | **Information disclosure:** the server answering anyone's recursive queries (an open resolver) | server | Binds to 127.0.0.1 by default; recursion only for `--allow` networks (decision 13). |
-| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), per-network response rate limiting with slip (decision 26). |
+| **Denial of service:** reflection and amplification (small spoofed query, big reply to the victim) | server | UDP replies capped at 512 bytes, or 1232 for EDNS clients (decision 28), with the TC bit set beyond that, ANY declined (RFC 8482), bounded worker pool that sheds load (decision 15), per-network response rate limiting with slip (decision 26). |
 | **Elevation of privilege** | process | Unprivileged port 2053 by default, so it never needs root. |
 
 ## Limitations
 
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
 - The resolver asks over IPv4 only, so a name whose servers are IPv6-only comes back SERVFAIL.
-- No EDNS(0), so UDP replies stay at the classic 512-byte limit.
+- EDNS(0) is served to clients but not used upstream: the forwarder and resolver ask without an
+  OPT record, so a big upstream answer still costs a TCP round trip. EDNS options are ignored.
 - No wildcards.

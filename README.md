@@ -22,6 +22,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Recursive resolving from the root: bailiwick, 0x20, random ports, coalescing, limits | done |
 | TCP (RFC 7766) with connection limits; truncated upstream replies refetched over TCP | done |
 | Response rate limiting per client network, with slip | done |
+| EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS | done |
 
 ## Quick start
 
@@ -31,7 +32,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 221 tests
+uv run pytest                                                 # 246 tests
 ```
 
 ```
@@ -84,7 +85,8 @@ secrets an attacker who can't see the traffic has to guess, and each reply is ch
 | Glue kept apart from answers (RFC 2181) | a parent's glue served as if it were the zone's own answer |
 
 And on the other side, so the server can't be used against someone else: ANY is declined,
-UDP replies stop at 512 bytes, and replies are rate limited per client network. A burst of
+UDP replies stop at 512 bytes (1232 for a client that sends EDNS(0)), and replies are rate
+limited per client network. A burst of
 200 queries from one client got 41 answers, 78 empty truncated replies (a real client
 retries over TCP) and 81 drops.
 
@@ -146,7 +148,10 @@ tests/
 
 - No DNSSEC validation, in forwarding or recursion.
 - Recursion is IPv4 only.
-- No DNSSEC, no EDNS(0), no wildcards, no zone transfers.
+- No DNSSEC, no wildcards, no zone transfers.
+- EDNS(0) is only on the client side of the server: queries to upstreams and to other
+  nameservers don't send an OPT record, so a big upstream answer still comes over TCP.
+  EDNS options (cookies, padding, client subnet) are ignored.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used
   to amplify attacks on other people.

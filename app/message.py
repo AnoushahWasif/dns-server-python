@@ -26,6 +26,7 @@ class Type(IntEnum):
     MX = 15
     TXT = 16
     AAAA = 28
+    OPT = 41  # EDNS(0) pseudo-record, only ever in the additional section
     ANY = 255
 
 
@@ -40,6 +41,7 @@ class Rcode(IntEnum):
     NXDOMAIN = 3
     NOTIMP = 4
     REFUSED = 5
+    BADVERS = 16  # EDNS only: 12 bits, the top 8 travel in the OPT record
 
 
 @dataclass(frozen=True)
@@ -320,3 +322,36 @@ class Message:
                 records.append(record)
             sections.append(records)
         return cls(header, questions, *sections)
+
+
+EDNS_PAYLOAD = 1232  # DNS flag day 2020: big enough for most replies, small enough not to fragment
+
+
+@dataclass(frozen=True)
+class Edns:
+    """What a query's OPT record says (RFC 6891 section 6.1)."""
+
+    payload: int  # the largest UDP reply the client can take
+    version: int
+
+
+def find_edns(message: Message) -> Edns | None:
+    """The message's EDNS settings, or None if it has no OPT record."""
+    if any(r.type == Type.OPT for r in (*message.answers, *message.authorities)):
+        raise FormatError("an OPT record outside the additional section")
+    opts = [r for r in message.additionals if r.type == Type.OPT]
+    if not opts:
+        return None
+    if len(opts) > 1:
+        raise FormatError("more than one OPT record")
+    (opt,) = opts
+    if opt.name != ".":
+        raise FormatError("an OPT record not owned by the root")
+    # CLASS holds the payload size; TTL holds extended rcode, version, then the DO bit and Z.
+    return Edns(payload=opt.cls, version=opt.ttl >> 16 & 0xFF)
+
+
+def opt_record(rcode: int = 0, payload: int = EDNS_PAYLOAD) -> Record:
+    """Our own OPT record for a reply. Only rcode's top 8 bits go here; the header keeps the
+    low 4. Version 0, DO clear (no DNSSEC), no options."""
+    return Record(".", Type.OPT, payload, (rcode >> 4) << 24, b"")
