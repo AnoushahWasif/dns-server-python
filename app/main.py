@@ -15,13 +15,15 @@ from app.message import FormatError, Message, Rcode, Type
 from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
 from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle, truncated_reply
-from app.tcp import frame, read_message
+from app.tcp import TcpServer
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
 
-TCP_IDLE = 10.0  # seconds a connection may sit between messages, or take over one message
-MAX_CONNECTIONS = 64
+TCP_IDLE = 10.0  # seconds a connection may sit before sending a message or reading a reply
+# Idle connections cost memory, not threads, so the cap can be high. Not above about 510:
+# on Windows the selector is select(), which takes at most 512 sockets.
+MAX_CONNECTIONS = 500
 SUMMARY_EVERY = 10.0  # seconds between "rate limited" log lines
 
 
@@ -82,45 +84,9 @@ def serve_tcp(
     max_connections: int = MAX_CONNECTIONS,
     idle: float = TCP_IDLE,
 ) -> None:
-    """Accept TCP connections, each on its own thread, at most `max_connections` at once.
-    Past that, new connections are closed straight away: a pile of idle connections can't
-    take the server's threads."""
-    slots = threading.BoundedSemaphore(max_connections)
-    while True:
-        try:
-            conn, client = listener.accept()
-        except OSError:  # the listener was closed
-            return
-        if not slots.acquire(blocking=False):
-            log.warning("busy: closed a tcp connection from %s", client[0])
-            conn.close()
-            continue
-        threading.Thread(
-            target=_connection, args=(conn, client[0], respond, slots, idle), daemon=True
-        ).start()
-
-
-def _connection(
-    conn: socket.socket,
-    client: str,
-    respond: Callable[[bytes, str], bytes | None],
-    slots: threading.BoundedSemaphore,
-    idle: float,
-) -> None:
-    """Several queries may come over one connection (RFC 7766), each answered in turn."""
-    try:
-        with conn:
-            while (packet := read_message(conn, idle)) is not None:
-                reply = respond(packet, client)
-                if reply is None:
-                    return
-                conn.sendall(frame(reply))
-    except (OSError, FormatError) as error:  # timeouts, resets and closes are all OSError
-        log.info("%s tcp connection ended: %s", client, error or type(error).__name__)
-    except Exception:
-        log.exception("failed on a tcp connection from %s", client)
-    finally:
-        slots.release()
+    """Serve TCP connections on one thread with a selector, at most `max_connections` at
+    once. Past that, new connections are closed straight away."""
+    TcpServer(listener, respond, max_connections, idle).run()
 
 
 def serve(
