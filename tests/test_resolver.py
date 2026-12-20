@@ -8,9 +8,9 @@ from dataclasses import replace
 import pytest
 
 from app.message import Header, Message, Question, Rcode, Record, Type, encode_name
-from app.resolver import MAX_REFERRALS, Resolver
+from app.resolver import MAX_REFERRALS, Resolver, _Budget
 from app.zone import parse
-from tests.fakes import FakeUpstream, a, authoritative
+from tests.fakes import FakeUpstream, a, authoritative, serving
 
 ZONES = {
     "127.0.0.2": (
@@ -33,6 +33,16 @@ ns1.example IN A 127.0.0.4
 other IN NS ns.other
 ns.other IN A 127.0.0.5
 noglue IN NS ns.provider.alt.
+v6only IN NS ns.v6only
+ns.v6only IN AAAA ::1
+v6noglue IN NS ns6.provider.alt.
+dual IN NS ns.dual
+ns.dual IN A 127.0.0.8
+ns.dual IN AAAA ::1
+dead4 IN NS ns.dead4
+ns.dead4 IN A 127.0.0.9
+ns.dead4 IN AAAA ::1
+badglue IN NS ns.badglue
 """,
     ),
     "127.0.0.4": (
@@ -48,14 +58,26 @@ out IN CNAME www.other.test.
     "127.0.0.5": ("other.test", "$TTL 60\n@ IN NS ns\nns IN A 127.0.0.5\nwww IN A 192.0.2.50\n"),
     "127.0.0.6": (
         "alt",
-        "$TTL 60\n@ IN NS ns.nic\nns.nic IN A 127.0.0.6\nns.provider IN A 127.0.0.7\n",
+        "$TTL 60\n@ IN NS ns.nic\nns.nic IN A 127.0.0.6\nns.provider IN A 127.0.0.7\n"
+        "ns6.provider IN AAAA ::1\n",
     ),
     "127.0.0.7": ("noglue.test", "$TTL 60\n@ IN NS ns.provider.alt.\nwww IN A 192.0.2.70\n"),
 }
 
 
+# Zones on an IPv6 nameserver at ::1, and one more IPv4 server, for the IPv6 tests only.
+V6_ZONES = {
+    "::1": [
+        (origin, f"$TTL 60\n@ IN NS ns\nwww IN A 192.0.2.{last}\n")
+        for origin, last in (("v6only.test", 60), ("v6noglue.test", 61), ("dual.test", 62))
+    ]
+    + [("dead4.test", "$TTL 60\n@ IN NS ns\nwww IN A 192.0.2.63\n")],
+    "127.0.0.8": [("dual.test", "$TTL 60\n@ IN NS ns\nwww IN A 192.0.2.62\n")],
+}
+
+
 class Internet:
-    def __init__(self):
+    def __init__(self, extra=None):
         # Every server needs the same free port on its own address; if another socket takes
         # it between the probe and the binds, start again with a new one.
         for _ in range(20):
@@ -67,6 +89,9 @@ class Internet:
                 for ip, (origin, text) in ZONES.items():
                     zone = authoritative(parse(text, origin))
                     self.servers[ip] = FakeUpstream(zone, ip, self.port)
+                for ip, zones in (extra or {}).items():
+                    reply = serving(*((o, authoritative(parse(t, o))) for o, t in zones))
+                    self.servers[ip] = FakeUpstream(reply, ip, self.port)
                 return
             except OSError:
                 self.close()
@@ -89,6 +114,20 @@ class Internet:
 @pytest.fixture
 def net():
     internet = Internet()
+    yield internet
+    internet.close()
+
+
+@pytest.fixture
+def net6():
+    if not socket.has_ipv6:
+        pytest.skip("no IPv6 here")
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as probe:
+            probe.bind(("::1", 0))
+    except OSError:
+        pytest.skip("no IPv6 loopback here")
+    internet = Internet(V6_ZONES)
     yield internet
     internet.close()
 
@@ -241,3 +280,50 @@ def test_glue_is_used_to_find_servers_but_never_served_as_an_answer(net):
     answer = resolver.resolve(Question("ns1.example.test"))
     assert addresses(answer) == ["127.0.0.4"]
     assert net.queries("127.0.0.4") == before + 1  # asked the zone itself, not the glue
+
+
+def test_a_zone_with_only_aaaa_glue_is_reached_over_ipv6(net6):
+    answer = net6.resolver().resolve(Question("www.v6only.test"))
+    assert answer.rcode == Rcode.NOERROR and addresses(answer) == ["192.0.2.60"]
+    assert net6.queries("::1") == 1
+
+
+def test_a_nameserver_with_only_an_ipv6_address_is_looked_up_by_aaaa(net6):
+    answer = net6.resolver().resolve(Question("www.v6noglue.test"))
+    assert addresses(answer) == ["192.0.2.61"]
+    asked = [q.questions[0] for q in net6.servers["127.0.0.6"].queries]
+    # A first, which has nothing, then AAAA
+    assert [(q.name.lower(), q.type) for q in asked] == [
+        ("ns6.provider.alt", Type.A),
+        ("ns6.provider.alt", Type.AAAA),
+    ]
+
+
+def test_ipv4_is_tried_before_ipv6(net6):
+    resolver = net6.resolver()
+    for _ in range(5):  # the order within a family is random; across families it isn't
+        resolver.cache = type(resolver.cache)()
+        assert addresses(resolver.resolve(Question("www.dual.test"))) == ["192.0.2.62"]
+    assert net6.queries("127.0.0.8") == 5 and net6.queries("::1") == 0
+
+
+def test_a_dead_ipv4_nameserver_falls_back_to_ipv6(net6):
+    answer = net6.resolver().resolve(Question("www.dead4.test"))  # nothing on 127.0.0.9
+    assert addresses(answer) == ["192.0.2.63"] and net6.queries("::1") == 1
+
+
+def test_aaaa_glue_of_the_wrong_size_or_out_of_bailiwick_is_ignored(net6):
+    bad = [
+        Record("ns.badglue.test", Type.AAAA, 1, 60, b"\x00" * 15),  # one byte short
+        Record("ns.badglue.test", Type.A, 1, 60, b"\x7f\x00\x00\x01\x00"),
+    ]
+    stranger = Record("ns.badglue.test", Type.AAAA, 1, 60, bytes(15) + b"\x01")
+    referral_ns = Record("badglue.test", Type.NS, 1, 60, encode_name("ns.badglue.test"))
+    resolver = net6.resolver()
+    servers = resolver._follow("test", "badglue.test", [referral_ns], bad, _Budget(), 4)
+    assert servers == []
+    # well-formed, but from a server for "alt", which has no say over test. names
+    servers = resolver._follow("alt", "badglue.test", [referral_ns], [stranger], _Budget(), 4)
+    assert servers == []
+    good = resolver._follow("test", "badglue.test", [referral_ns], [stranger], _Budget(), 4)
+    assert good == ["::1"]

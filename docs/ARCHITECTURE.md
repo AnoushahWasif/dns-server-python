@@ -156,6 +156,13 @@ flowchart LR
     measured on Windows, 450 idle connections ran on 3 threads in all, and a query on the
     450th was answered in 3 ms. Not above about 510, because Windows' `select()` takes at
     most 512 sockets.
+31. **The resolver reaches nameservers over IPv6 too, but tries IPv4 first.** AAAA glue is
+    kept next to A glue, with the same bailiwick check and a size check (16 bytes), and a
+    nameserver with no glue is looked up by A, then by AAAA if it has none. Queries over IPv6
+    get the same random ID, random source port and 0x20 case. Within each family the order
+    stays random; IPv4 goes first so a host without IPv6 only spends queries on IPv6 when
+    nothing else is left. On this laptop, which has no IPv6 route, such a query fails in about
+    0.1 ms ("network unreachable") and costs one query from the budget of 60.
 
 ## Threat model (STRIDE)
 
@@ -171,7 +178,8 @@ flowchart LR
 ## Limitations
 
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
-- The resolver asks over IPv4 only, so a name whose servers are IPv6-only comes back SERVFAIL.
+- IPv6 nameservers are only tested on `::1`; no live lookup has gone through one. The root
+  hints are IPv4 only.
 - EDNS(0) is served to clients but not used upstream: the forwarder and resolver ask without an
   OPT record, so a big upstream answer still costs a TCP round trip. EDNS options are ignored.
 - No wildcards.

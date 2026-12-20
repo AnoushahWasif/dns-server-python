@@ -1,11 +1,15 @@
 """Recursive resolving: start at the root servers and follow referrals down to the answer.
 
+Nameservers are reached over IPv4 or IPv6; IPv4 is tried first, so a host without IPv6
+only falls back to it when nothing else is left.
+
 Every step distrusts what it's told. A referral has to lead strictly closer to the name,
 glue is only believed for nameservers inside the zone of the server that sent it, an answer
 only for names inside that server's zone, and one question gets a fixed budget of upstream
 queries however the zones it touches are set up.
 """
 
+import ipaddress
 import random
 import threading
 from concurrent.futures import Future
@@ -161,24 +165,23 @@ class Resolver:
         glue = [
             r
             for r in additionals
-            if r.type == Type.A
-            and len(r.data) == 4
-            and r.name.lower() in ns_names
-            and within(r.name, parent)
+            if _is_address(r) and r.name.lower() in ns_names and within(r.name, parent)
         ]
         self.delegations.put(child, Type.NS, Answer(Rcode.NOERROR, ns_records))
-        for name in {r.name.lower() for r in glue}:
-            records = [r for r in glue if r.name.lower() == name]
-            self.delegations.put(name, Type.A, Answer(Rcode.NOERROR, records))
+        for name, rtype in {(r.name.lower(), r.type) for r in glue}:
+            records = [r for r in glue if r.name.lower() == name and r.type == rtype]
+            self.delegations.put(name, rtype, Answer(Rcode.NOERROR, records))
         addresses = [_ip(r) for r in glue]
         if addresses or nesting >= MAX_NESTING:
             return addresses
-        for ns_name in sorted(ns_names):  # no usable glue: look the nameservers up
-            found = self._resolve(ns_name, Type.A, budget, nesting + 1)
-            self.delegations.put(ns_name, Type.A, found)
-            addresses += [_ip(r) for r in found.answers if r.type == Type.A and len(r.data) == 4]
-            if addresses:
-                break
+        # no usable glue: look the nameservers up, IPv4 first, IPv6 if a name has none
+        for ns_name in sorted(ns_names):
+            for rtype in (Type.A, Type.AAAA):
+                found = self._resolve(ns_name, rtype, budget, nesting + 1)
+                self.delegations.put(ns_name, rtype, found)
+                addresses += [_ip(r) for r in found.answers if _is_address(r) and r.type == rtype]
+                if addresses:
+                    return addresses
         return addresses
 
     def _closest(self, name: str) -> tuple[str, list[str]]:
@@ -191,17 +194,21 @@ class Resolver:
                 continue
             addresses = []
             for record in delegation.answers:
-                glue = self.delegations.get(decode_name(record.data, 0)[0], Type.A)
-                addresses += [_ip(r) for r in glue.answers] if glue else []
+                for rtype in (Type.A, Type.AAAA):
+                    glue = self.delegations.get(decode_name(record.data, 0)[0], rtype)
+                    addresses += [_ip(r) for r in glue.answers if _is_address(r)] if glue else []
             if addresses:
                 return zone, addresses
         return ".", list(self.roots)
 
     def _ask_one_of(self, servers: list[str], name: str, qtype: int, budget: _Budget):
         """The first usable reply from these servers, tried in random order (so an attacker
-        can't predict which one to impersonate), or None."""
-        order = list(dict.fromkeys(servers))
-        _shuffle(order)
+        can't predict which one to impersonate), IPv4 before IPv6, or None."""
+        v4 = [s for s in dict.fromkeys(servers) if ":" not in s]
+        v6 = [s for s in dict.fromkeys(servers) if ":" in s]
+        _shuffle(v4)
+        _shuffle(v6)
+        order = v4 + v6
         for server in order:
             budget.spend()
             try:
@@ -222,5 +229,10 @@ class Resolver:
         return None
 
 
+def _is_address(record: Record) -> bool:
+    sizes = {Type.A: 4, Type.AAAA: 16}
+    return sizes.get(record.type) == len(record.data)
+
+
 def _ip(record: Record) -> str:
-    return ".".join(str(b) for b in record.data)
+    return str(ipaddress.ip_address(record.data))

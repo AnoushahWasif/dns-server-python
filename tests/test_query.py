@@ -9,7 +9,7 @@ from app.main import serve
 from app.message import Header, Message, Question, Record, Type, decode_name, encode_name
 from app.query import _in_callers_case, ask, main, mixed_case, random_port_socket, record_text, show
 from app.zone import load
-from tests.fakes import a
+from tests.fakes import FakeUpstream, a
 
 ZONE = load(Path(__file__).parent.parent / "examples" / "example.test.zone")
 
@@ -175,3 +175,21 @@ def test_mixed_case_copied_from_our_question_is_undone_everywhere():
     # Only exact copies of what we sent are ours to undo; the server's own spelling stays.
     assert fixed.authorities[0].name == "GITHUB.COM"
     assert decode_name(fixed.authorities[0].data, 0)[0] == "ns.cdn.example"
+
+
+def test_a_server_on_ipv6_is_asked_from_a_random_ipv6_port():
+    try:
+        server = FakeUpstream(
+            lambda q: Message(Header(id=q.header.id, qr=True), q.questions, [a("v6.test")]),
+            "::1",
+        )
+    except OSError:
+        pytest.skip("no IPv6 loopback here")
+    try:
+        reply = ask("v6.test", Type.A, "::1", server.address[1], timeout=2)
+        assert reply.answers[0].data == bytes([192, 0, 2, 1])
+        assert len(server.queries) == 1
+    finally:
+        server.close()
+    with random_port_socket(socket.AF_INET6) as sock:
+        assert sock.family == socket.AF_INET6 and sock.getsockname()[1] >= 1024
