@@ -163,6 +163,13 @@ flowchart LR
     stays random; IPv4 goes first so a host without IPv6 only spends queries on IPv6 when
     nothing else is left. On this laptop, which has no IPv6 route, such a query fails in about
     0.1 ms ("network unreachable") and costs one query from the budget of 60.
+32. **Our own queries to upstreams and nameservers carry EDNS(0) too**, offering 1232 bytes,
+    so a big answer comes in one UDP packet instead of truncated and then again over TCP.
+    Measured against 1.1.1.1 for google.com TXT (about 1 KB): median of 5, 104 ms before
+    (UDP then TCP) and 30 ms after. A server that answers FORMERR or NOTIMP without an OPT
+    of its own doesn't speak EDNS and is asked once more without it, TCP retry included. A
+    server that doesn't answer isn't: since DNS Flag Day 2019, silence is not read as "try
+    without EDNS", which would double the wait on every dead server.
 
 ## Threat model (STRIDE)
 
@@ -180,8 +187,7 @@ flowchart LR
 - No DNSSEC validation. A poisoned reply that passes the checks above is believed.
 - IPv6 nameservers are only tested on `::1`; no live lookup has gone through one. The root
   hints are IPv4 only.
-- EDNS(0) is served to clients but not used upstream: the forwarder and resolver ask without an
-  OPT record, so a big upstream answer still costs a TCP round trip. EDNS options are ignored.
+- EDNS options are ignored, from clients and from upstreams.
 - No wildcards.
 - The rate limit is checked after the reply is built, so a spoofed flood still costs a
   lookup per packet, and recursion if its source is inside an `--allow` network.
