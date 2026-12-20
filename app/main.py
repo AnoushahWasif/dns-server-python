@@ -12,7 +12,7 @@ from pathlib import Path
 
 from app.forwarder import Forwarder
 from app.message import FormatError, Message, Rcode, Type
-from app.ratelimit import Decision, RateLimiter
+from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
 from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle, truncated_reply
 from app.tcp import frame, read_message
@@ -138,8 +138,8 @@ def serve(
     Each UDP query runs on a worker thread, so one slow upstream doesn't hold up everyone
     else. At most `workers * 4` queries wait at once; past that, packets are dropped rather
     than queued without limit (a flood should cost the flooder, not our memory). With a
-    `limiter`, UDP replies are rate limited per client network; TCP isn't, since it can't be
-    spoofed and has its own connection cap."""
+    `limiter`, UDP replies are rate limited per client network and response; TCP isn't, since
+    it can't be spoofed and has its own connection cap."""
     slots = threading.BoundedSemaphore(workers * 4)
     limited = Limited()
     with ExitStack() as stack:
@@ -162,17 +162,19 @@ def serve(
 
         def answer(packet: bytes, client: tuple[str, int]) -> None:
             try:
-                decision = limiter.check(client[0]) if limiter is not None else Decision.SEND
-                if decision is not Decision.SEND:
-                    limited.count(decision)
-                    if decision is Decision.SLIP and (reply := truncated_reply(packet)):
-                        sock.sendto(reply, client)
-                    return
-                limited.report_if_due()
                 reply = handle(packet, zone, forwarder, client[0], allow)
                 if reply is None:
                     log.info("%s dropped (not a query)", client[0])
                     return
+                # checked after the reply is built, since the limit is keyed on the reply
+                if limiter is not None:
+                    decision = limiter.check(client[0], response_key(reply))
+                    if decision is not Decision.SEND:
+                        limited.count(decision)
+                        if decision is Decision.SLIP and (reply := truncated_reply(packet)):
+                            sock.sendto(reply, client)
+                        return
+                limited.report_if_due()
                 log.info("%s %s", client[0], describe(reply))
                 sock.sendto(reply, client)
             except OSError as error:  # an unreachable client is its problem, not ours
@@ -235,6 +237,11 @@ def main(argv: list[str] | None = None) -> None:
         "--rate", type=float, default=20.0, help="UDP replies a second per client network (0: off)"
     )
     parser.add_argument("--burst", type=int, default=40, help="replies allowed at once")
+    parser.add_argument(
+        "--all-rate",
+        type=float,
+        help="UDP replies a second per client network, all responses together (default: 5x rate)",
+    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     zone = None
@@ -252,7 +259,13 @@ def main(argv: list[str] | None = None) -> None:
     elif args.recursive:
         recursor = Resolver()
         log.info("resolving from the root for %s", ", ".join(map(str, allow)))
-    limiter = RateLimiter(args.rate, args.burst) if args.rate > 0 else None
+    limiter = None
+    if args.rate > 0:
+        all_rate = 5 * args.rate if args.all_rate is None else args.all_rate
+        try:
+            limiter = RateLimiter(args.rate, args.burst, all_rate=all_rate)
+        except ValueError as error:
+            parser.error(str(error))
     serve(args.host, args.port, zone, recursor, allow, args.workers, limiter=limiter)
 
 

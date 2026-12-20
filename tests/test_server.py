@@ -327,3 +327,38 @@ def test_resolver_is_another_name_for_forward(monkeypatch):
     main(["--resolver", "127.0.0.1:5354"])
     forwarder = started["args"][3]
     assert forwarder.upstreams == [("127.0.0.1", 5354)]
+
+
+def test_a_client_asking_around_is_not_limited_like_a_flood(monkeypatch):
+    fake = RecordingSocket()
+    names = ["www.example.test", "mail.example.test", "example.test"] * 2
+    fake.incoming = [
+        (Message(Header(id=i), [Question(n)]).to_bytes(), ("203.0.113.9", 53))
+        for i, n in enumerate(names)
+    ]
+    monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
+    limiter = RateLimiter(rate=0.001, burst=1, slip=0, all_rate=0.003)
+    with pytest.raises(KeyboardInterrupt):  # 16 slots, so none is shed as busy
+        serve("127.0.0.1", 2053, ZONE, tcp=False, workers=4, limiter=limiter)
+    replies = [Message.parse(data) for data in fake.calls]
+    # each name once; asking again is over that name's limit, whichever thread came first
+    assert sorted(r.header.id for r in replies) == [0, 1, 2]
+    assert all(r.answers and not r.header.tc for r in replies)
+
+
+def test_the_wider_rate_defaults_to_five_times_the_rate(monkeypatch):
+    started = {}
+    monkeypatch.setattr("app.main.serve", lambda *args, **kwargs: started.update(kwargs))
+    main(["--rate", "10"])
+    assert started["limiter"].all_rate == 50
+    main(["--rate", "10", "--all-rate", "0"])
+    assert started["limiter"].all_rate == 0
+    main(["--rate", "0"])
+    assert started["limiter"] is None
+
+
+@pytest.mark.parametrize("flags", [["--burst", "0"], ["--all-rate", "-1"]])
+def test_bad_rate_limit_flags_are_a_usage_error(flags, capsys):
+    with pytest.raises(SystemExit):
+        main(flags)
+    assert "burst at least 1" in capsys.readouterr().err
