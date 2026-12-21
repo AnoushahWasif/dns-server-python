@@ -23,6 +23,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | TCP (RFC 7766) on one selector loop, with connection limits; truncated upstream replies refetched over TCP | done |
 | Response rate limiting per client network and response (like BIND's RRL), with slip | done |
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS, and on upstream queries | done |
+| Blocklists and an allowlist, with the reason in an Extended DNS Error; CNAME targets checked too | done |
+| Query log, threat feeds, DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -32,7 +34,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 279 tests
+uv run pytest                                                 # 351 tests
 ```
 
 ```
@@ -129,6 +131,32 @@ crash it or hang it:
 - names inside CNAME, NS, MX and SOA data that run past the record's length
 - 40,000 random and mutated packets per test run
 
+### Blocking
+
+`--blocklist` takes a file of domains, one per line, and blocks each one and every name under
+it. `--allowlist` names domains that are never blocked, whatever a blocklist says. A block is
+NXDOMAIN, and a client that speaks EDNS also gets an Extended DNS Error (RFC 8914) saying why:
+
+```
+$ uv run python -m app.main --forward 1.1.1.1 --blocklist examples/threats.txt --allowlist examples/allowlist.txt
+$ uv run python -m app.query example.com
+;; status: NXDOMAIN, id: 19664, flags: qr rd ra
+;; EXTENDED ERROR 15 (Blocked): example.com is on the threats list
+$ uv run python -m app.query www.example.com     # allowlisted
+;; status: NOERROR, id: 22954, flags: qr rd ra
+```
+
+The list is named after its file. A name that only points at a blocked domain through a CNAME
+is blocked too (trackers and malware hosts hide that way), unless the name asked is allowlisted.
+The query log shows each block and its reason.
+
+There's no "this site is blocked" page: nearly every site is HTTPS, so the browser would show a
+certificate error for it. The check doesn't grow with the list. Answering from the zone on this
+laptop (running slow at the time), it went from 7,086 to 6,533 queries a second with 200,000
+names listed, and from 7,327 to 6,822 with a million (94 MiB of memory): about 7% fewer. A
+forwarded query takes milliseconds, so there the check is lost in the noise. Blocked names get
+faster, since they skip the lookup. `python -m scripts.bench_policy` measures it.
+
 ## Structure
 
 ```
@@ -138,12 +166,15 @@ app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
+app/policy.py     block and allow lists
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
-examples/         an example zone
+examples/         an example zone, block and allow lists
+scripts/          the policy benchmark
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
+docs/SENSOR.md    the plan for turning it into a DNS security sensor
 tests/
 ```
 
@@ -157,6 +188,11 @@ tests/
 - At most 500 TCP connections at once. On Windows the selector is `select()`, which takes
   at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
+- Lists are read once at start; changing one means a restart (reloading comes with the feeds).
+- Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
+  answer, so a blocked host reached through a plain A record under another name gets through.
+- On a home network the rate limiter puts all devices behind one /24 into the same buckets,
+  and every block shares one NXDOMAIN bucket. Run with `--rate 0` on a LAN until that's fixed.
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used
   to amplify attacks on other people.
 
