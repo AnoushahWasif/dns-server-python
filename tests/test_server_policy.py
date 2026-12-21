@@ -15,10 +15,11 @@ from app.message import (
 from app.policy import Policy
 from app.server import TCP_LIMIT, handle
 from app.zone import Answer, parse
-from tests.fakes import a
+from tests.fakes import a, cname
 
 ZONE = parse(
-    "$TTL 60\n@ IN SOA ns admin 1 60 60 60 60\nwww IN A 192.0.2.1\nads IN A 192.0.2.2\n",
+    "$TTL 60\n@ IN SOA ns admin 1 60 60 60 60\n"
+    "www IN A 192.0.2.1\nads IN A 192.0.2.2\nshop IN CNAME ads\n",
     "home.test",
 )
 POLICY = Policy(
@@ -27,13 +28,17 @@ POLICY = Policy(
 
 
 class Recorder:
-    """A forwarder that answers every name and remembers what it was asked."""
+    """A forwarder that answers every name and remembers what it was asked. With `via`, the
+    answer is a CNAME to that name first."""
 
-    def __init__(self):
+    def __init__(self, via=None):
         self.asked = []
+        self.via = via
 
     def resolve(self, question):
         self.asked.append(question.name)
+        if self.via:
+            return Answer(Rcode.NOERROR, [cname(question.name, self.via), a(self.via)])
         return Answer(Rcode.NOERROR, [a(question.name)])
 
 
@@ -133,3 +138,25 @@ def test_a_long_blocked_name_still_fits_a_512_byte_reply():
 def test_no_policy_means_no_blocks():
     packet = Message(Header(id=7), [Question("ads.home.test")]).to_bytes()
     assert Message.parse(handle(packet, ZONE)).answers
+
+
+def test_a_cname_to_a_blocked_name_is_blocked():
+    reply = ask("shop.innocent.example", forwarder=Recorder(via="t.evil.example"))
+    assert reply.header.rcode == Rcode.NXDOMAIN and reply.answers == []
+    assert extended_errors(reply) == [b"\x00\x0fevil.example is on the local list"]
+
+
+def test_a_cname_inside_the_zone_to_a_blocked_name_is_blocked():
+    assert ask("shop.home.test").header.rcode == Rcode.NXDOMAIN
+
+
+def test_a_cname_to_an_allowed_name_under_a_block_goes_through():
+    reply = ask("shop.innocent.example", forwarder=Recorder(via="ok.evil.example"))
+    assert reply.header.rcode == Rcode.NOERROR and len(reply.answers) == 2
+
+
+def test_an_allowed_name_is_answered_even_if_its_cname_is_blocked():
+    rules = Policy({"local": frozenset({"evil.example"})}, frozenset({"shop.innocent.example"}))
+    query = Message(Header(id=7, rd=True), [Question("shop.innocent.example")]).to_bytes()
+    reply = Message.parse(handle(query, None, Recorder(via="t.evil.example"), policy=rules))
+    assert reply.header.rcode == Rcode.NOERROR and reply.answers

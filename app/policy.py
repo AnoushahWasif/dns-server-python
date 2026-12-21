@@ -79,6 +79,10 @@ class Policy:
     def allowed_count(self) -> int:
         return len(self._allowed)
 
+    def allows(self, name: str) -> bool:
+        """True if the name or a parent is on the allowlist."""
+        return any(p in self._allowed for p in suffixes(normalise(name)))
+
     def check(self, name: str) -> Block | None:
         name = normalise(name)
         if not name:

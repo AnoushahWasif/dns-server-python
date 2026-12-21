@@ -17,6 +17,7 @@ from app.message import (
     Rcode,
     Record,
     Type,
+    decode_name,
     ede_option,
     find_edns,
     opt_record,
@@ -105,6 +106,18 @@ def truncated_reply(packet: bytes) -> bytes | None:
     ).to_bytes()
 
 
+def cname_block(policy: Policy, question: Question, answers: list[Record]) -> Block | None:
+    """A block for a CNAME target in the answer: a tracker or a malware host can hide behind
+    an innocent name that points at it. Not if the owner allowed the name asked."""
+    targets = [decode_name(r.data, 0)[0] for r in answers if r.type == Type.CNAME]
+    if not targets or policy.allows(question.name):
+        return None
+    for target in targets:
+        if (block := policy.check(target)) is not None:
+            return block
+    return None
+
+
 def blocked_reply(
     query: Message, ra: bool, block: Block, edns: bool, limit: int = UDP_LIMIT
 ) -> bytes:
@@ -186,5 +199,7 @@ def handle(
         answers = as_asked(question, found.answers)
     else:
         return error_reply(header, Rcode.REFUSED, message, recursion, opt)
+    if policy is not None and (block := cname_block(policy, question, answers)) is not None:
+        return blocked_reply(message, recursion, block, edns is not None, limit)
     reply = Message(reply_header, message.questions, answers, found.authorities)
     return fit(reply, limit, opt)

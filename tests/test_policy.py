@@ -122,3 +122,9 @@ def test_counts():
 
 def test_the_reason_reads_as_a_sentence():
     assert str(Block("local", "evil.example")) == "evil.example is on the local list"
+
+
+def test_allows_covers_names_under_an_allowed_one():
+    rules = policy([], ["ok.example"])
+    assert rules.allows("OK.example.") and rules.allows("a.ok.example")
+    assert not rules.allows("example") and not rules.allows("notok.example")
