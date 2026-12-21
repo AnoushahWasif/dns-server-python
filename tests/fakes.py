@@ -25,6 +25,7 @@ class FakeUpstream:
         self.queries: list[Message] = []
         self.tcp_queries: list[Message] = []
         self.family = socket.AF_INET6 if ":" in host else socket.AF_INET
+        self.closed = False
         self.sock = socket.socket(self.family, socket.SOCK_DGRAM)
         self.sock.bind((host, port))
         self.address = self.sock.getsockname()
@@ -47,6 +48,9 @@ class FakeUpstream:
                 conn, _ = self.listener.accept()
             except OSError:
                 return
+            if self.closed:
+                conn.close()
+                return
             with conn:
                 packet = read_message(conn, 2)
                 if packet is None:
@@ -65,6 +69,8 @@ class FakeUpstream:
                 continue
             except OSError:  # closed
                 return
+            if self.closed:  # on Linux, shutdown() wakes recvfrom with an empty packet
+                return
             query = Message.parse(packet)
             self.queries.append(query)
             reply = self.reply(query)
@@ -74,6 +80,7 @@ class FakeUpstream:
     def close(self):
         # On Linux, close() alone leaves a thread blocked in recvfrom (and the port bound)
         # until a packet arrives; shutdown() wakes it.
+        self.closed = True
         for sock in (self.sock, self.listener):
             if sock is None:
                 continue
