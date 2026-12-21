@@ -11,7 +11,8 @@ from contextlib import ExitStack
 from pathlib import Path
 
 from app.forwarder import Forwarder
-from app.message import FormatError, Message, Rcode, Type
+from app.message import EDE, EDE_BLOCKED, FormatError, Message, Rcode, Type, edns_options
+from app.policy import DomainList, Policy, load_list
 from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
 from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle, truncated_reply
@@ -75,7 +76,18 @@ def describe(reply: bytes) -> str:
         return f"- - {rcode}"
     question = message.questions[0]
     qtype = Type(question.type).name if question.type in Type else str(question.type)
-    return f"{question.name} {qtype} {rcode}" + (" TC" if message.header.tc else "")
+    flags = " TC" if message.header.tc else ""
+    return f"{question.name} {qtype} {rcode}{flags}{blocked_note(message)}"
+
+
+def blocked_note(message: Message) -> str:
+    """ " blocked: <reason>" if the reply carries our Extended DNS Error for a block."""
+    for record in message.additionals:
+        if record.type == Type.OPT:
+            for code, data in edns_options(record):
+                if code == EDE and data[:2] == EDE_BLOCKED.to_bytes(2, "big"):
+                    return " blocked: " + data[2:].decode("utf-8", "replace")
+    return ""
 
 
 def serve_tcp(
@@ -98,6 +110,7 @@ def serve(
     workers: int = 16,
     tcp: bool = True,
     limiter: RateLimiter | None = None,
+    policy: Policy | None = None,
 ) -> None:
     """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
 
@@ -120,7 +133,7 @@ def serve(
             log.info("listening on %s:%d/tcp", host, port)
 
             def respond(packet: bytes, client: str) -> bytes | None:
-                reply = handle(packet, zone, forwarder, client, allow, TCP_LIMIT)
+                reply = handle(packet, zone, forwarder, client, allow, TCP_LIMIT, policy)
                 log.info("%s %s (tcp)", client, describe(reply) if reply else "dropped")
                 return reply
 
@@ -128,7 +141,7 @@ def serve(
 
         def answer(packet: bytes, client: tuple[str, int]) -> None:
             try:
-                reply = handle(packet, zone, forwarder, client[0], allow)
+                reply = handle(packet, zone, forwarder, client[0], allow, policy=policy)
                 if reply is None:
                     log.info("%s dropped (not a query)", client[0])
                     return
@@ -173,6 +186,40 @@ def upstream(text: str) -> tuple[str, int]:
         raise argparse.ArgumentTypeError(f"{text!r} isn't an IPv4 address[:port]") from None
 
 
+def read_list(path: Path) -> DomainList:
+    """A block or allow list, or exit with why not. Some bad lines are a warning; a file
+    with names in it but none valid is the wrong format, and serving without it would
+    quietly block nothing."""
+    try:
+        listed = load_list(path)
+    except (OSError, UnicodeDecodeError) as error:
+        sys.exit(f"can't read {path}: {error}")
+    if listed.bad_lines and not listed.names:
+        sys.exit(
+            f"{path}: none of its {len(listed.bad_lines)} lines is a domain name "
+            f"(line {listed.bad_lines[0]} first); expected one domain per line"
+        )
+    if listed.bad_lines:
+        shown = ", ".join(map(str, listed.bad_lines[:5]))
+        more = "..." if len(listed.bad_lines) > 5 else ""
+        log.warning("%s: skipped %d bad lines (%s%s)", path, len(listed.bad_lines), shown, more)
+    return listed
+
+
+def build_policy(blocklists: list[Path], allowlists: list[Path]) -> Policy | None:
+    """Each blocklist is named after its file, and the name is what a block's reason shows."""
+    if not blocklists:
+        return None
+    names = [path.stem for path in blocklists]
+    if len(set(names)) != len(names):
+        sys.exit("two blocklists have the same file name; a block's reason couldn't say which")
+    blocked = {path.stem: read_list(path).names for path in blocklists}
+    allowed = frozenset().union(*(read_list(path).names for path in allowlists))
+    policy = Policy(blocked, allowed)
+    log.info("blocking %d names, allowing %d", policy.blocked_count, policy.allowed_count)
+    return policy
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.main")
     # Loopback by default: a DNS server open to the internet is an amplification tool.
@@ -208,7 +255,23 @@ def main(argv: list[str] | None = None) -> None:
         type=float,
         help="UDP replies a second per client network, all responses together (default: 5x rate)",
     )
+    parser.add_argument(
+        "--blocklist",
+        type=Path,
+        action="append",
+        default=[],
+        help="file of domains to block, one per line, names under them too",
+    )
+    parser.add_argument(
+        "--allowlist",
+        type=Path,
+        action="append",
+        default=[],
+        help="file of domains never to block, whatever a blocklist says",
+    )
     args = parser.parse_args(argv)
+    if args.allowlist and not args.blocklist:
+        parser.error("--allowlist only makes sense with --blocklist")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     zone = None
     if args.zone:
@@ -232,7 +295,8 @@ def main(argv: list[str] | None = None) -> None:
             limiter = RateLimiter(args.rate, args.burst, all_rate=all_rate)
         except ValueError as error:
             parser.error(str(error))
-    serve(args.host, args.port, zone, recursor, allow, args.workers, limiter=limiter)
+    policy = build_policy(args.blocklist, args.allowlist)
+    serve(args.host, args.port, zone, recursor, allow, args.workers, limiter=limiter, policy=policy)
 
 
 if __name__ == "__main__":
