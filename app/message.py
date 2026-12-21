@@ -351,7 +351,35 @@ def find_edns(message: Message) -> Edns | None:
     return Edns(payload=opt.cls, version=opt.ttl >> 16 & 0xFF)
 
 
-def opt_record(rcode: int = 0, payload: int = EDNS_PAYLOAD) -> Record:
+def opt_record(rcode: int = 0, payload: int = EDNS_PAYLOAD, options: bytes = b"") -> Record:
     """Our own OPT record for a reply. Only rcode's top 8 bits go here; the header keeps the
-    low 4. Version 0, DO clear (no DNSSEC), no options."""
-    return Record(".", Type.OPT, payload, (rcode >> 4) << 24, b"")
+    low 4. Version 0, DO clear (no DNSSEC)."""
+    return Record(".", Type.OPT, payload, (rcode >> 4) << 24, options)
+
+
+EDE = 15  # the option code for Extended DNS Errors (RFC 8914)
+EDE_BLOCKED = 15  # info code: blocked by the operator's own policy
+MAX_EDE_TEXT = 200  # bytes; keeps a block reply well under 512
+
+
+def ede_option(info_code: int, text: str = "") -> bytes:
+    """An Extended DNS Error option: a code a machine can act on, and text for a person."""
+    extra = text.encode("utf-8")[:MAX_EDE_TEXT].decode("utf-8", "ignore").encode("utf-8")
+    data = struct.pack("!H", info_code) + extra
+    return struct.pack("!2H", EDE, len(data)) + data
+
+
+def edns_options(opt: Record) -> list[tuple[int, bytes]]:
+    """The (code, data) options in an OPT record's RDATA."""
+    options = []
+    data, pos = opt.data, 0
+    while pos < len(data):
+        if pos + 4 > len(data):
+            raise FormatError("an EDNS option cut off in its header")
+        code, length = struct.unpack_from("!2H", data, pos)
+        pos += 4
+        if pos + length > len(data):
+            raise FormatError("an EDNS option runs past the end of the record")
+        options.append((code, data[pos : pos + length]))
+        pos += length
+    return options

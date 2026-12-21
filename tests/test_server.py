@@ -222,7 +222,7 @@ def test_a_flood_is_shed_not_queued(monkeypatch, caplog):
     release = threading.Event()
     handled = []
 
-    def slow_handle(packet, *args):
+    def slow_handle(packet, *args, **kwargs):
         release.wait(0.5)
         handled.append(packet)
         return None

@@ -1,6 +1,6 @@
-# Sensor architecture (proposed)
+# Sensor architecture
 
-Status: design for review, no code yet. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phase 1 (blocking) is built, phases 2 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -67,7 +67,10 @@ so a slow disk, a big feed or the model can never delay a reply.
 **S1. The policy sits inside `handle()`, after the query is checked and before it's answered.**
 Malformed packets, ANY and non-IN queries are refused first, as now. Then the policy sees the
 name. Zone names are checked too: a blocked name stays blocked even if someone adds it to the zone.
-Cost: a lookup in two sets per query, measured in phase 1 against today's queries per second.
+Cost: a lookup in two sets per query. Measured in phase 1: about 7% fewer queries a second for
+zone answers, the same with 200,000 names as with a million (`scripts/bench_policy.py`). The check
+only runs where we'd answer anyway, so a client that may not recurse still gets REFUSED for an
+outside name and learns nothing about the lists.
 
 **S2. A block is NXDOMAIN with an Extended DNS Error (RFC 8914, code 15 "Blocked") naming the
 feed.** A "this was blocked" web page by sinkhole address doesn't work any more: nearly every site
@@ -78,7 +81,9 @@ person who hit the block only sees "site can't be reached". The owner sees why i
 **S3. Blocks match the domain and everything under it, and the allowlist always wins.** Blocking
 `evil.example` blocks `cdn.evil.example`. A name is checked label by label against frozen sets
 (at most one set lookup per label). An allowlisted name, or a name under one, is never blocked,
-whatever a feed says.
+whatever a feed says. Added in phase 1: CNAME targets in an answer are checked too, since a tracker
+or malware host can sit behind an innocent name that points at it ("CNAME cloaking"). If the name
+asked is allowlisted, its answer goes through whatever it points at.
 
 **S4. Feeds are swapped in only after they pass checks, and the last good copy stays otherwise.**
 Each feed is downloaded with a size cap and a timeout, parsed strictly (bad lines counted, not
@@ -168,12 +173,12 @@ Each phase is an issue and a PR, with every existing test still passing.
 
 | Phase | What | Done when |
 |---|---|---|
-| 1 | Policy hook, allowlist and a local blocklist file, EDE on blocks | Blocks and allows tested, queries per second measured before and after |
+| 1 | Policy hook, allowlist and a local blocklist file, EDE on blocks | Done: 72 new tests, about 7% fewer queries a second for zone answers |
 | 2 | Query log: queue, batched SQLite writer, retention, hashing | Flood test shows drops counted and no slower answers |
 | 3 | Feeds: fetch, checks, safe swap, reload | Tests for a bad, empty, huge and poisoned feed |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Precision and recall on unseen families written down, weak spots named |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
-| 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI |
+| 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (today it buckets a home network's devices together) |
 | 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
 
 The LinkedIn post comes after phase 7, with the pilot's real numbers. A home network is small (a handful of devices), so the false-alarm rate it gives is a first reading, not a claim about offices.

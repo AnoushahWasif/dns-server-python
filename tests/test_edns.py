@@ -9,7 +9,10 @@ import pytest
 from app.forwarder import Forwarder
 from app.main import serve
 from app.message import (
+    EDE,
+    EDE_BLOCKED,
     EDNS_PAYLOAD,
+    MAX_EDE_TEXT,
     Edns,
     FormatError,
     Header,
@@ -18,6 +21,8 @@ from app.message import (
     Rcode,
     Record,
     Type,
+    ede_option,
+    edns_options,
     find_edns,
     opt_record,
 )
@@ -80,6 +85,25 @@ def test_our_opt_record_round_trips_and_carries_the_top_rcode_bits():
     record = Message.parse(Message(Header(id=1), additionals=[opt_record()]).to_bytes())
     assert record.additionals == [Record(".", Type.OPT, EDNS_PAYLOAD, 0, b"")]
     assert opt_record(Rcode.BADVERS).ttl >> 24 == 1  # 16 = 1 in the top 8 bits, 0 in the header
+
+
+def test_an_extended_error_round_trips_in_our_opt_record():
+    sent = opt_record(options=ede_option(EDE_BLOCKED, "evil.example is on the local list"))
+    (record,) = Message.parse(Message(Header(id=1), additionals=[sent]).to_bytes()).additionals
+    assert edns_options(record) == [(EDE, b"\x00\x0fevil.example is on the local list")]
+
+
+def test_extended_error_text_is_capped_without_splitting_a_character():
+    option = ede_option(EDE_BLOCKED, "\u00e9" * MAX_EDE_TEXT)  # two bytes each
+    text = option[6:]
+    assert len(text) <= MAX_EDE_TEXT
+    assert text.decode("utf-8") == "\u00e9" * (MAX_EDE_TEXT // 2)
+
+
+@pytest.mark.parametrize("data", [b"\x00\x0f\x00", b"\x00\x0f\x00\x05ab"])
+def test_a_cut_off_edns_option_is_a_format_error(data):
+    with pytest.raises(FormatError):
+        edns_options(Record(".", Type.OPT, 1232, 0, data))
 
 
 @pytest.mark.parametrize(
