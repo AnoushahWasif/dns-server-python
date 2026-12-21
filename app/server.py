@@ -6,6 +6,7 @@ from dataclasses import replace
 from typing import Protocol
 
 from app.message import (
+    EDE_BLOCKED,
     EDNS_PAYLOAD,
     Class,
     Edns,
@@ -16,9 +17,11 @@ from app.message import (
     Rcode,
     Record,
     Type,
+    ede_option,
     find_edns,
     opt_record,
 )
+from app.policy import Block, Policy
 from app.zone import Answer, Zone
 
 
@@ -102,6 +105,17 @@ def truncated_reply(packet: bytes) -> bytes | None:
     ).to_bytes()
 
 
+def blocked_reply(
+    query: Message, ra: bool, block: Block, edns: bool, limit: int = UDP_LIMIT
+) -> bytes:
+    """NXDOMAIN, and for a client that speaks EDNS an Extended DNS Error saying why. No SOA,
+    so resolvers don't cache the "doesn't exist": an allow takes effect on the next query."""
+    h = query.header
+    header = Header(id=h.id, qr=True, opcode=h.opcode, rd=h.rd, ra=ra, rcode=Rcode.NXDOMAIN)
+    opt = [opt_record(options=ede_option(EDE_BLOCKED, str(block)))] if edns else []
+    return fit(Message(header, query.questions, [], []), limit, opt)
+
+
 def handle(
     packet: bytes,
     zone: Zone | None = None,
@@ -109,11 +123,14 @@ def handle(
     client: str = "127.0.0.1",
     allow: Networks = LOOPBACK,
     limit: int = UDP_LIMIT,
+    policy: Policy | None = None,
 ) -> bytes | None:
     """The reply to send, or None to send nothing. Names in the zone are answered for anyone;
     everything else is forwarded only for clients in `allow`, since an open resolver is a
     tool for amplification attacks on third parties. `limit` is the transport's own limit:
-    UDP_LIMIT means UDP, where an EDNS query may raise it."""
+    UDP_LIMIT means UDP, where an EDNS query may raise it. A name the `policy` blocks gets
+    NXDOMAIN, zone names included, but only where we'd otherwise answer: anyone else still
+    gets REFUSED and learns nothing about the lists."""
     if len(packet) < 2:
         return None  # not even an ID to answer to
     try:
@@ -149,8 +166,13 @@ def handle(
         return error_reply(header, Rcode.NOTIMP, message, recursion, opt)
     if question.cls != Class.IN:
         return error_reply(header, Rcode.REFUSED, message, recursion, opt)
+    in_zone = zone is not None and zone.contains(question.name)
+    if policy is not None and (in_zone or (recursion and header.rd)):
+        block = policy.check(question.name)
+        if block is not None:
+            return blocked_reply(message, recursion, block, edns is not None, limit)
     reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
-    if zone is not None and zone.contains(question.name):
+    if in_zone:
         cut = zone.delegation(question.name)
         if cut is not None:  # handed to a child zone: a referral, not an answer
             ns, glue = cut
