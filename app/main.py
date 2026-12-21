@@ -81,7 +81,7 @@ def describe(reply: bytes) -> str:
 
 
 def blocked_note(message: Message) -> str:
-    """ " blocked: <reason>" if the reply carries our Extended DNS Error for a block."""
+    """The reason for a block, if the reply carries our Extended DNS Error for one."""
     for record in message.additionals:
         if record.type == Type.OPT:
             for code, data in edns_options(record):
