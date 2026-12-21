@@ -11,6 +11,9 @@ The point is to understand the protocol well enough to see where its well-known 
 from (cache poisoning, amplification, malformed-packet crashes) and to defend against them in
 code that can be read in an afternoon.
 
+Next: turning it into a DNS security sensor for small networks. The proposed design is in
+[SENSOR.md](SENSOR.md).
+
 ## Components
 
 | Module | Job |
