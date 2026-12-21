@@ -13,6 +13,7 @@ import time
 from dataclasses import replace
 
 from app.message import (
+    EDE,
     FormatError,
     Header,
     Message,
@@ -21,6 +22,7 @@ from app.message import (
     Record,
     Type,
     decode_name,
+    edns_options,
     opt_record,
     rename_record,
 )
@@ -219,14 +221,69 @@ def record_text(record: Record) -> str:
     return f"{fqdn(record.name)}\t{record.ttl}\tIN\t{type_name}\t{value}"
 
 
+# RFC 8914 section 4
+EDE_NAMES = (
+    "Other Error",
+    "Unsupported DNSKEY Algorithm",
+    "Unsupported DS Digest Type",
+    "Stale Answer",
+    "Forged Answer",
+    "DNSSEC Indeterminate",
+    "DNSSEC Bogus",
+    "Signature Expired",
+    "Signature Not Yet Valid",
+    "DNSKEY Missing",
+    "RRSIGs Missing",
+    "No Zone Key Bit Set",
+    "NSEC Missing",
+    "Cached Error",
+    "Not Ready",
+    "Blocked",
+    "Censored",
+    "Filtered",
+    "Prohibited",
+    "Stale NXDomain Answer",
+    "Not Authoritative",
+    "Not Supported",
+    "No Reachable Authority",
+    "Network Error",
+    "Invalid Data",
+)
+
+
+def extended_errors(opt: Record) -> list[str]:
+    """Each Extended DNS Error in an OPT record, as text. A broken one is said to be broken,
+    since this is a tool for looking at what a server sent."""
+    try:
+        options = edns_options(opt)
+    except FormatError:
+        return ["(options cut off)"]
+    lines = []
+    for code, data in options:
+        if code != EDE:
+            continue
+        if len(data) < 2:
+            lines.append("(too short)")
+            continue
+        info = int.from_bytes(data[:2], "big")
+        name = EDE_NAMES[info] if info < len(EDE_NAMES) else "Unknown"
+        text = data[2:].decode("utf-8", "replace")
+        lines.append(f"{info} ({name})" + (f": {text}" if text else ""))
+    return lines
+
+
 def show(reply: Message) -> str:
     h = reply.header
     flags = " ".join(f for f in ("qr", "aa", "tc", "rd", "ra") if getattr(h, f))
     lines = [f";; status: {Rcode(h.rcode).name}, id: {h.id}, flags: {flags}"]
+    opts = [r for r in reply.additionals if r.type == Type.OPT]
+    for opt in opts:
+        lines += [f";; EXTENDED ERROR {e}" for e in extended_errors(opt)]
+    additionals = [r for r in reply.additionals if r.type != Type.OPT]
     for title, records in (
         ("ANSWER", reply.answers),
         ("AUTHORITY", reply.authorities),
-        ("ADDITIONAL", reply.additionals),
+        ("ADDITIONAL", additionals),
     ):
         if records:
             lines += [f";; {title}"] + [record_text(r) for r in records]
@@ -243,7 +300,15 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--tcp", action="store_true", help="ask over TCP instead of UDP")
     args = parser.parse_args(argv)
     try:
-        reply = ask(args.name, Type[args.type], args.server, args.port, args.timeout, tcp=args.tcp)
+        reply = ask(
+            args.name,
+            Type[args.type],
+            args.server,
+            args.port,
+            args.timeout,
+            tcp=args.tcp,
+            edns=True,
+        )
     except (OSError, FormatError) as error:
         sys.exit(str(error))
     print(show(reply))

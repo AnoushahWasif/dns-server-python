@@ -6,7 +6,17 @@ from pathlib import Path
 import pytest
 
 from app.main import serve
-from app.message import Header, Message, Question, Record, Type, decode_name, encode_name
+from app.message import (
+    Header,
+    Message,
+    Question,
+    Record,
+    Type,
+    decode_name,
+    ede_option,
+    encode_name,
+    opt_record,
+)
 from app.query import _in_callers_case, ask, main, mixed_case, random_port_socket, record_text, show
 from app.zone import load
 from tests.fakes import FakeUpstream, a
@@ -193,3 +203,27 @@ def test_a_server_on_ipv6_is_asked_from_a_random_ipv6_port():
         server.close()
     with random_port_socket(socket.AF_INET6) as sock:
         assert sock.family == socket.AF_INET6 and sock.getsockname()[1] >= 1024
+
+
+def nxdomain_with(options: bytes) -> Message:
+    header = Header(id=1, qr=True, rcode=3)
+    return Message(header, [], [], [], [opt_record(options=options)])
+
+
+def test_show_names_an_extended_error_and_hides_the_opt_record():
+    text = show(nxdomain_with(ede_option(15, "evil.example is on the threats list")))
+    assert ";; EXTENDED ERROR 15 (Blocked): evil.example is on the threats list" in text
+    assert "ADDITIONAL" not in text
+
+
+def test_show_handles_unknown_codes_and_no_text():
+    text = show(nxdomain_with(ede_option(15) + ede_option(999)))
+    assert ";; EXTENDED ERROR 15 (Blocked)\n;; EXTENDED ERROR 999 (Unknown)" in text
+
+
+@pytest.mark.parametrize(
+    ("options", "said"),
+    [(b"\x00\x0f\x00\x09ab", "(options cut off)"), (b"\x00\x0f\x00\x01a", "(too short)")],
+)
+def test_show_says_when_an_extended_error_is_broken(options, said):
+    assert f";; EXTENDED ERROR {said}" in show(nxdomain_with(options))
