@@ -174,6 +174,6 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 4 | DGA model in a notebook, JSON weights, per-family results | Precision and recall on unseen families written down, weak spots named |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
 | 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI |
-| 7 | Pilot: 2 to 4 weeks on a real home or office network | False alarms per day and what was caught, written into the README |
+| 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
 
-The LinkedIn post comes after phase 7, with the pilot's real numbers.
+The LinkedIn post comes after phase 7, with the pilot's real numbers. A home network is small (a handful of devices), so the false-alarm rate it gives is a first reading, not a claim about offices.
