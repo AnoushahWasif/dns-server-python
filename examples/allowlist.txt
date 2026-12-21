@@ -1,0 +1,2 @@
+# An allowlist: never blocked, whatever a blocklist says, nor anything under them.
+www.example.com

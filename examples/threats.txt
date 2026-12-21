@@ -1,0 +1,5 @@
+# A blocklist: one domain per line, and every name under it is blocked too.
+# "#" starts a comment. These are names reserved for examples (RFC 2606),
+# standing in for a threat feed.
+example.com
+docs.example.test
