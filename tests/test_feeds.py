@@ -244,7 +244,7 @@ def test_an_update_stores_and_returns_the_names(tmp_path):
     names = update(
         "f", "u", store, None, NEVER, get=lambda url: b"evil.example\n", clock=lambda: 5.0
     )
-    assert names == {"evil.example"} and store.load("f").fetched == 5.0
+    assert names.names == {"evil.example"} and store.load("f").fetched == 5.0
 
 
 def test_a_refused_update_leaves_the_stored_copy_alone(tmp_path):
@@ -258,3 +258,13 @@ def test_a_refused_update_leaves_the_stored_copy_alone(tmp_path):
 def test_a_feed_that_isnt_utf8_is_refused(tmp_path):
     with pytest.raises(FeedError, match="UTF-8"):
         update("f", "u", FeedStore(tmp_path), None, NEVER, get=lambda url: b"\xff\xfe\x00")
+
+
+def test_ip_addresses_are_skipped_and_counted_not_bad():
+    text = "evil.example\n1.162.102.55\n0.0.0.0 192.0.2.7\n2001:db8::1\n"
+    assert parse_feed(text) == DomainList(frozenset({"evil.example"}), (), 3)
+
+
+def test_a_feed_of_only_addresses_is_refused_and_says_so():
+    with pytest.raises(FeedError, match=r"no domain names in it \(only 2 IP addresses\)"):
+        check_feed(parse_feed("192.0.2.1\n192.0.2.2\n"), None, NEVER)

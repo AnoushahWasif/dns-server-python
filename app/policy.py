@@ -23,6 +23,7 @@ class Block:
 class DomainList:
     names: frozenset[str]
     bad_lines: tuple[int, ...]  # line numbers that weren't a domain name
+    addresses: int = 0  # IP addresses skipped: DNS can't block those
 
 
 def normalise(name: str) -> str:

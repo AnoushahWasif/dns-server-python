@@ -204,3 +204,11 @@ def test_run_outlives_a_failing_tick_and_stops_when_asked(tmp_path, monkeypatch,
     thread.join(2)
     assert not thread.is_alive()
     assert "updating the block lists failed" in caplog.text
+
+
+def test_the_log_says_how_many_addresses_were_skipped(tmp_path, caplog):
+    updater, _, _ = make(tmp_path, Web(u=b"phish.example\n192.0.2.1\n"), feeds={"f": "u"})
+    updater.start()
+    with caplog.at_level("INFO", logger="dns"):
+        updater.tick()
+    assert "feed f: 1 names (+1, -0), 1 IP addresses skipped" in caplog.text

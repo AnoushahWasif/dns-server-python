@@ -1,6 +1,7 @@
 """Threat feeds: download, check, keep the last good copy (docs/SENSOR.md, S4)."""
 
 import hashlib
+import ipaddress
 import json
 import os
 import re
@@ -74,11 +75,21 @@ def download(
     return data
 
 
+def is_address(text: str) -> bool:
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
 def parse_feed(text: str) -> DomainList:
-    """One domain per line, or hosts format (`0.0.0.0 evil.example`). Anything else is a
-    bad line, counted and skipped."""
+    """One domain per line, or hosts format (`0.0.0.0 evil.example`). IP addresses are
+    skipped and counted: nobody looks one up, so DNS can't block it. Anything else is a bad
+    line, counted and skipped."""
     names = set()
     bad = []
+    addresses = 0
     for number, line in enumerate(text.splitlines(), start=1):
         fields = line.split("#", 1)[0].split()
         if not fields:
@@ -88,11 +99,13 @@ def parse_feed(text: str) -> DomainList:
         name = normalise(fields[0]) if len(fields) == 1 else ""
         if name in HOSTS_BOILERPLATE:
             continue
-        if valid_name(name):
+        if is_address(name):
+            addresses += 1
+        elif valid_name(name):
             names.add(name)
         else:
             bad.append(number)
-    return DomainList(frozenset(names), tuple(bad))
+    return DomainList(frozenset(names), tuple(bad), addresses)
 
 
 def load_never_block(path: Path = NEVER_BLOCK) -> frozenset[str]:
@@ -108,7 +121,8 @@ def check_feed(listed: DomainList, previous: frozenset[str] | None, never: froze
     """Raise FeedError if this update shouldn't replace the last good copy."""
     names = listed.names
     if not names:
-        raise FeedError("no domain names in it")
+        only = f" (only {listed.addresses:,} IP addresses)" if listed.addresses else ""
+        raise FeedError(f"no domain names in it{only}")
     lines = len(names) + len(listed.bad_lines)
     if len(listed.bad_lines) > MAX_BAD_SHARE * lines:
         raise FeedError(
@@ -186,8 +200,8 @@ def update(
     never: frozenset[str],
     get=download,
     clock=time.time,
-) -> frozenset[str]:
-    """Fetch, check and store one feed; the new names, or FeedError with why not."""
+) -> DomainList:
+    """Fetch, check and store one feed; what it lists, or FeedError with why not."""
     try:
         text = get(url).decode("utf-8")
     except UnicodeDecodeError:
@@ -195,4 +209,4 @@ def update(
     listed = parse_feed(text)
     check_feed(listed, previous, never)
     store.save(name, url, listed.names, clock())
-    return listed.names
+    return listed

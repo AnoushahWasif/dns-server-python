@@ -127,17 +127,24 @@ class Updater:
     def _refresh(self, name: str, url: str) -> bool:
         previous = self.feeds.get(name)
         try:
-            names = update(name, url, self.store, previous, self.never, self.get, self.clock)
+            listed = update(name, url, self.store, previous, self.never, self.get, self.clock)
         except (FeedError, OSError) as error:
             kept = f"{len(previous):,} names" if previous else "nothing yet"
             log.warning("feed %s: kept the last good copy (%s): %s", name, kept, error)
             self.due[name] = self.monotonic() + min(self.every, RETRY_AFTER)
             return False
         self.due[name] = self.monotonic() + self.every
-        self.feeds[name] = names
+        names = self.feeds[name] = listed.names
         old = previous or frozenset()
+        skipped = f", {listed.addresses:,} IP addresses skipped" if listed.addresses else ""
+        added, removed = len(names - old), len(old - names)
         log.info(
-            "feed %s: %d names (+%d, -%d)", name, len(names), len(names - old), len(old - names)
+            "feed %s: %s names (+%s, -%s)%s",
+            name,
+            f"{len(names):,}",
+            f"{added:,}",
+            f"{removed:,}",
+            skipped,
         )
         return names != old
 
