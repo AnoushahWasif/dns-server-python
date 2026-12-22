@@ -22,7 +22,7 @@ from app.message import (
     find_edns,
     opt_record,
 )
-from app.policy import Block, Policy
+from app.policy import Block, Rules
 from app.zone import Answer, Zone
 
 
@@ -106,7 +106,7 @@ def truncated_reply(packet: bytes) -> bytes | None:
     ).to_bytes()
 
 
-def cname_block(policy: Policy, question: Question, answers: list[Record]) -> Block | None:
+def cname_block(policy: Rules, question: Question, answers: list[Record]) -> Block | None:
     """A block for a CNAME target in the answer: a tracker or a malware host can hide behind
     an innocent name that points at it. Not if the owner allowed the name asked."""
     targets = [decode_name(r.data, 0)[0] for r in answers if r.type == Type.CNAME]
@@ -147,7 +147,7 @@ def decide(
     client: str = "127.0.0.1",
     allow: Networks = LOOPBACK,
     limit: int = UDP_LIMIT,
-    policy: Policy | None = None,
+    policy: Rules | None = None,
 ) -> Outcome:
     """The reply to send (None: send nothing), and the block if the policy made one.
 

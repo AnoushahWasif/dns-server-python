@@ -11,14 +11,16 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
+from app.feeds import FEED_NAME, KNOWN_FEEDS, FeedStore
 from app.forwarder import Forwarder
 from app.message import EDE, EDE_BLOCKED, FormatError, Message, Rcode, Type, edns_options
-from app.policy import Block, DomainList, Policy, load_list
+from app.policy import Block, Rules
 from app.querylog import Entry, LogError, QueryLog, load_key
 from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
 from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, decide, truncated_reply
 from app.tcp import TcpServer
+from app.updater import ListProblem, Sources, Updater
 from app.zone import Zone, ZoneError, load
 
 log = logging.getLogger("dns")
@@ -150,7 +152,7 @@ def serve(
     workers: int = 16,
     tcp: bool = True,
     limiter: RateLimiter | None = None,
-    policy: Policy | None = None,
+    policy: Rules | None = None,
     querylog: QueryLog | None = None,
 ) -> None:
     """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
@@ -236,38 +238,40 @@ def upstream(text: str) -> tuple[str, int]:
         raise argparse.ArgumentTypeError(f"{text!r} isn't an IPv4 address[:port]") from None
 
 
-def read_list(path: Path) -> DomainList:
-    """A block or allow list, or exit with why not. Some bad lines are a warning; a file
-    with names in it but none valid is the wrong format, and serving without it would
-    quietly block nothing."""
-    try:
-        listed = load_list(path)
-    except (OSError, UnicodeDecodeError) as error:
-        sys.exit(f"can't read {path}: {error}")
-    if listed.bad_lines and not listed.names:
-        sys.exit(
-            f"{path}: none of its {len(listed.bad_lines)} lines is a domain name "
-            f"(line {listed.bad_lines[0]} first); expected one domain per line"
+def feed(text: str) -> tuple[str, str]:
+    """`cert-pl` for a known feed, or `name=https://...` for any other."""
+    name, sep, url = text.partition("=")
+    if not sep:
+        if name not in KNOWN_FEEDS:
+            known = ", ".join(KNOWN_FEEDS)
+            raise argparse.ArgumentTypeError(f"no known feed {name!r} (known: {known})")
+        url = KNOWN_FEEDS[name]
+    if not FEED_NAME.fullmatch(name):
+        raise argparse.ArgumentTypeError(
+            f"{name!r}: a feed name is lower-case letters, digits and hyphens"
         )
-    if listed.bad_lines:
-        shown = ", ".join(map(str, listed.bad_lines[:5]))
-        more = "..." if len(listed.bad_lines) > 5 else ""
-        log.warning("%s: skipped %d bad lines (%s%s)", path, len(listed.bad_lines), shown, more)
-    return listed
+    if not url.startswith("https://"):
+        raise argparse.ArgumentTypeError(f"{url!r}: feeds are fetched over HTTPS only")
+    return name, url
 
 
-def build_policy(blocklists: list[Path], allowlists: list[Path]) -> Policy | None:
-    """Each blocklist is named after its file, and the name is what a block's reason shows."""
-    if not blocklists:
+def build_updater(args: argparse.Namespace) -> Updater | None:
+    """The updater for the block lists, already holding the rules, or None without lists.
+    Exits if a local list can't be used: better not to start than to block less."""
+    if not args.blocklist and not args.feed:
         return None
-    names = [path.stem for path in blocklists]
-    if len(set(names)) != len(names):
-        sys.exit("two blocklists have the same file name; a block's reason couldn't say which")
-    blocked = {path.stem: read_list(path).names for path in blocklists}
-    allowed = frozenset().union(*(read_list(path).names for path in allowlists))
-    policy = Policy(blocked, allowed)
-    log.info("blocking %d names, allowing %d", policy.blocked_count, policy.allowed_count)
-    return policy
+    feeds = dict(args.feed)
+    names = [path.stem for path in args.blocklist] + [name for name, _ in args.feed]
+    clashes = sorted({n for n in names if names.count(n) > 1})
+    if clashes:
+        sys.exit(f"two lists are called {clashes[0]}; a block's reason couldn't say which")
+    sources = Sources(args.blocklist, args.allowlist, feeds)
+    updater = Updater(sources, FeedStore(args.feed_dir), every=args.feed_every * 3600)
+    try:
+        updater.start()
+    except ListProblem as error:
+        sys.exit(str(error))
+    return updater
 
 
 def open_query_log(path: Path, retention_days: int, hash_clients: bool) -> QueryLog:
@@ -342,6 +346,22 @@ def main(argv: list[str] | None = None) -> None:
         default=[],
         help="file of domains never to block, whatever a blocklist says",
     )
+    parser.add_argument(
+        "--feed",
+        type=feed,
+        action="append",
+        default=[],
+        help=f"threat feed to block: {', '.join(KNOWN_FEEDS)}, or name=https://...",
+    )
+    parser.add_argument(
+        "--feed-dir",
+        type=Path,
+        default=Path("feeds"),
+        help="where the last good copy of each feed is kept (default: ./feeds)",
+    )
+    parser.add_argument(
+        "--feed-every", type=float, default=6.0, help="hours between feed downloads (default: 6)"
+    )
     parser.add_argument("--query-log", type=Path, help="SQLite file to log every query to")
     parser.add_argument(
         "--retention-days", type=int, help="days of the query log to keep (default: 30)"
@@ -352,8 +372,13 @@ def main(argv: list[str] | None = None) -> None:
         help="log a keyed hash of each client address, not the address",
     )
     args = parser.parse_args(argv)
-    if args.allowlist and not args.blocklist:
-        parser.error("--allowlist only makes sense with --blocklist")
+    if args.allowlist and not (args.blocklist or args.feed):
+        parser.error("--allowlist only makes sense with --blocklist or --feed")
+    if args.feed_every < 0.25:
+        parser.error(
+            "--feed-every is at least 0.25 hours: feeds don't change faster, and "
+            "their owners shouldn't be hammered"
+        )
     if (args.hash_clients or args.retention_days is not None) and not args.query_log:
         parser.error("--hash-clients and --retention-days only make sense with --query-log")
     retention_days = 30 if args.retention_days is None else args.retention_days
@@ -382,7 +407,14 @@ def main(argv: list[str] | None = None) -> None:
             limiter = RateLimiter(args.rate, args.burst, all_rate=all_rate)
         except ValueError as error:
             parser.error(str(error))
-    policy = build_policy(args.blocklist, args.allowlist)
+    updater = build_updater(args)
+    stopping = threading.Event()
+    updating = None
+    if updater is not None:
+        updating = threading.Thread(
+            target=updater.run, args=(stopping,), name="updater", daemon=True
+        )
+        updating.start()
     querylog = None
     if args.query_log:
         querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
@@ -396,10 +428,13 @@ def main(argv: list[str] | None = None) -> None:
             allow,
             args.workers,
             limiter=limiter,
-            policy=policy,
+            policy=updater.live if updater else None,
             querylog=querylog,
         )
     finally:
+        stopping.set()
+        if updating is not None:
+            updating.join(5)  # it may be mid-download; daemon, so it can't hold up the exit
         if querylog is not None:
             querylog.close()  # writes what's still queued
 
