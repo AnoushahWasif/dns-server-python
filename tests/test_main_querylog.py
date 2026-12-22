@@ -1,16 +1,21 @@
 """The query log wired into serve() and main(): what gets a row and what doesn't."""
 
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
 
 import pytest
 
-from app.main import main, record, serve
+from app.main import main, record, serve, stop
 from app.message import Header, Message, Question, Rcode, Type, opt_record
 from app.policy import Policy
 from app.querylog import QueryLog, hash_client
 from app.ratelimit import RateLimiter
 from app.server import handle
+from tests.fakes import udp_round_trip
+from tests.test_query import free_port
 from tests.test_server import ZONE, FlakySocket, RecordingSocket
 
 
@@ -151,3 +156,31 @@ def test_a_log_that_cant_be_opened_stops_the_start(tmp_path):
         path.chmod(0o600)
     with pytest.raises(SystemExit, match="can't open the query log"):
         main(["--query-log", str(path)])
+
+
+def test_sigterm_ends_the_server_like_ctrl_c(started, tmp_path, monkeypatch):
+    handlers = {}
+    monkeypatch.setattr("app.main.signal.signal", lambda sig, fn: handlers.update({sig: fn}))
+    with pytest.raises(KeyboardInterrupt):
+        main(["--query-log", str(tmp_path / "q.db")])
+    assert handlers[signal.SIGTERM] is stop
+    with pytest.raises(KeyboardInterrupt):
+        stop(signal.SIGTERM, None)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send")
+def test_a_real_server_stopped_with_sigterm_keeps_its_log_and_exits_cleanly(tmp_path):
+    path, port = tmp_path / "q.db", free_port()
+    zone = os.path.join(os.path.dirname(__file__), "..", "examples", "example.test.zone")
+    command = [sys.executable, "-m", "app.main", "--zone", zone, "--port", str(port)]
+    log_flag = ["--query-log", str(path)]
+    # our own interpreter with fixed arguments
+    server = subprocess.Popen([*command, *log_flag], stderr=subprocess.PIPE)  # noqa: S603
+    try:
+        udp_round_trip(query("www.example.test"), port)  # waits for the server to start
+        server.send_signal(signal.SIGTERM)
+        assert server.wait(10) == 0
+    finally:
+        server.kill()
+    assert rows(path)[0][1] == "www.example.test"
+    assert b"Traceback" not in server.stderr.read()

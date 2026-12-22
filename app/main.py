@@ -1,6 +1,7 @@
 import argparse
 import ipaddress
 import logging
+import signal
 import socket
 import sys
 import threading
@@ -286,6 +287,12 @@ def open_query_log(path: Path, retention_days: int, hash_clients: bool) -> Query
     return querylog
 
 
+def stop(signum: int, frame: object) -> None:
+    """SIGTERM (docker stop, systemd) ends the server the way Ctrl+C does, so the query
+    log still writes what's queued."""
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.main")
     # Loopback by default: a DNS server open to the internet is an amplification tool.
@@ -379,6 +386,7 @@ def main(argv: list[str] | None = None) -> None:
     querylog = None
     if args.query_log:
         querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
+    signal.signal(signal.SIGTERM, stop)
     try:
         serve(
             args.host,
@@ -397,4 +405,7 @@ def main(argv: list[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:  # Ctrl+C or SIGTERM: a normal stop, not a crash
+        log.info("stopped")
