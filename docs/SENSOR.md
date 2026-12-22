@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phase 1 (blocking) is built, phases 2 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 (blocking) and 2 (query log) are built, 3 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -104,6 +104,12 @@ thread inserts batches into SQLite in WAL mode. If the queue is full (a flood, a
 record is dropped and counted, and the count is a metric. Losing log rows under a flood is better
 than answering slower, which would make the flood worse.
 
+Built in phase 2, with three changes from the plan. The row is queued after the reply is sent, so
+even building it costs the answer nothing. The block reason comes from the policy, not the reply,
+because a client without EDNS never gets the Extended DNS Error. And SIGTERM stops the server the
+way Ctrl+C does, so `docker stop` doesn't lose the queued rows. Measured: median answer latency
+unchanged, including when the writer is stuck and every row is dropped.
+
 **S6. Privacy by default: 30-day retention, optional keyed hashing of client addresses, owner-only
 files.** A DNS log is browsing history. Rows older than the retention period are deleted daily. With
 `hash_clients = true`, client addresses are stored as an HMAC under a key from the config, so the log
@@ -174,7 +180,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 | Phase | What | Done when |
 |---|---|---|
 | 1 | Policy hook, allowlist and a local blocklist file, EDE on blocks | Done: 72 new tests, about 7% fewer queries a second for zone answers |
-| 2 | Query log: queue, batched SQLite writer, retention, hashing | Flood test shows drops counted and no slower answers |
+| 2 | Query log: queue, batched SQLite writer, retention, hashing | Done: drops counted without waiting (tested); median latency the same with no log, a log, and a stuck log |
 | 3 | Feeds: fetch, checks, safe swap, reload | Tests for a bad, empty, huge and poisoned feed |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Precision and recall on unseen families written down, weak spots named |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
