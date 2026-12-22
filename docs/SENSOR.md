@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phases 1 (blocking) and 2 (query log) are built, 3 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 to 3 (blocking, query log, feeds) are built, 4 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -98,6 +98,21 @@ replaces the old one with a single assignment, so a query never sees half a list
 abuse.ch URLhaus (host file, CC0) and one phishing feed. Each feed's licence is checked before it's
 added, and the source and licence go in the README.
 
+Changed when built in phase 3:
+- **Tranco's top 1,000 became our own never-block list** (`app/never_block.txt`, 124 names).
+  Tranco blends in Cloudflare Radar data under CC BY-NC 4.0, which doesn't sit well in an MIT
+  repo meant for small offices. And the danger isn't "a popular site" but "something the network
+  can't work without", so the list holds connectivity checks, OS update and certificate hosts,
+  sign-in pages, shared platforms and suffixes (`amazonaws.com`, `co.uk`), and big sites. A feed may
+  list names under them, never them or a parent of them.
+- Also refused: a whole top-level domain, and more than 10% bad lines.
+- **URLhaus exports need an Auth-Key since October 2026**, so the CC0 mirror by malware-filter is
+  used. The phishing feed is CERT Polska's warning list (any use allowed).
+- **IP addresses are skipped and counted.** 87% of the URLhaus list was IPs, which DNS can't block;
+  counting them as names would have overstated the list eightfold.
+- The stored copy is checked against its SHA-256 on load, and the same updater reloads edited
+  block and allow files, which S10's "allow this domain" button will rely on.
+
 **S5. The query log never slows the answer: a bounded queue, a background writer, drops counted.**
 `serve()` puts a small record (time, client, name, type, answer code, verdict) on a queue. A writer
 thread inserts batches into SQLite in WAL mode. If the queue is full (a flood, a slow disk), the
@@ -134,7 +149,8 @@ version go in one JSON file, checked on load (unknown feature, wrong length, wro
 start detection, keep serving DNS).
 
 **S9. Training data is public and named, and the numbers are reported per malware family.** Benign
-names: Tranco's top domains (free, citable, dated list). DGA names: a public research dataset with a
+names: Tranco's top domains (free, citable, dated list; but see S4: it includes CC BY-NC data, so
+phase 4 checks whether a research notebook may use it, or picks another benign source). DGA names: a public research dataset with a
 licence that allows this use, picked in phase 4 after checking its licence. The split is by family, so
 the test set holds families the model never saw, which is the honest number. Dictionary-based DGAs (made
 from real words) are expected to be weak, and the notebook says by how much.
@@ -164,7 +180,7 @@ line. CLI flags stay for quick runs; the file wins when both are given.
 | Threat | Where | Response |
 |---|---|---|
 | **Spoofing:** guessing the admin password | admin app | scrypt hash, lockout after five tries, loopback by default (S10) |
-| **Tampering:** a poisoned or broken feed blocks the internet | feeds | Top-1,000 check, size-change check, last good copy kept (S4) |
+| **Tampering:** a poisoned or broken feed blocks the internet | feeds | HTTPS only, never-block list, no TLDs, size-change check, stored copy hashed, last good copy kept (S4) |
 | **Tampering:** a swapped model file | detector | JSON weights only, checked on load; a bad file stops detection, not DNS (S8) |
 | **Tampering:** a crafted domain name in the CSV runs a formula | admin export | Cells starting with `= + - @` are neutralised (S10) |
 | **Repudiation:** "who unblocked that?" | admin app | Every allow is logged with user and time (S10) |
@@ -181,7 +197,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 |---|---|---|
 | 1 | Policy hook, allowlist and a local blocklist file, EDE on blocks | Done: 72 new tests, about 7% fewer queries a second for zone answers |
 | 2 | Query log: queue, batched SQLite writer, retention, hashing | Done: drops counted without waiting (tested); median latency the same with no log, a log, and a stuck log |
-| 3 | Feeds: fetch, checks, safe swap, reload | Tests for a bad, empty, huge and poisoned feed |
+| 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Precision and recall on unseen families written down, weak spots named |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
 | 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (today it buckets a home network's devices together) |

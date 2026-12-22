@@ -25,7 +25,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS, and on upstream queries | done |
 | Blocklists and an allowlist, with the reason in an Extended DNS Error; CNAME targets checked too | done |
 | Query log in SQLite: never slows an answer, 30-day retention, optional hashed clients | done |
-| Threat feeds, DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
+| Threat feeds: checked before use, last good copy kept, refreshed in the background | done |
+| DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -35,7 +36,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 387 tests
+uv run pytest                                                 # 458 tests
 ```
 
 ```
@@ -158,6 +159,43 @@ names listed, and from 7,327 to 6,822 with a million (94 MiB of memory): about 7
 forwarded query takes milliseconds, so there the check is lost in the noise. Blocked names get
 faster, since they skip the lookup. `python -m scripts.bench_policy` measures it.
 
+### Threat feeds
+
+`--feed` adds a public list of malicious domains, downloaded in the background every 6 hours
+(`--feed-every`) and kept on disk (`--feed-dir`), so a restart blocks from the first query, even
+offline. Edited block and allow files are picked up within 10 seconds, no restart.
+
+| Feed | What | Licence | Size on 23 Dec 2026 |
+|---|---|---|---|
+| `urlhaus-filter` | [malware-filter](https://gitlab.com/malware-filter/urlhaus-filter)'s copy of abuse.ch [URLhaus](https://urlhaus.abuse.ch/): malware download hosts | CC0 and MIT (URLhaus: CC0) | 2,867 domains (and 18,446 IP addresses, skipped) |
+| `cert-pl` | [CERT Polska's warning list](https://cert.pl/en/warning-list/): phishing and scams | "may be used by any user for any purpose, including commercial" | 130,925 domains |
+| `name=https://...` | any list, one domain per line or hosts format | yours to check | |
+
+```
+$ uv run python -m app.main --forward 1.1.1.1 --feed urlhaus-filter --feed cert-pl
+feed urlhaus-filter: 2,867 names (+2,867, -0), 18,446 IP addresses skipped
+feed cert-pl: 130,925 names (+130,925, -0)
+blocking 133789 names, allowing 0
+127.0.0.1 alan01.com A NXDOMAIN blocked: alan01.com is on the cert-pl list
+```
+
+A feed is a way in: whoever controls it decides what your network can't reach. So an update is
+used only if it passes these checks, and otherwise the last good copy stays and the log says why:
+
+- it was fetched over HTTPS (redirects too), under 50 MB, within 30 seconds;
+- it doesn't block, or block a parent of, anything on [a hand-picked list](app/never_block.txt)
+  of names that must keep working: connectivity checks, OS updates, certificate checks, sign-in
+  pages, shared platforms like `amazonaws.com` (names *under* them may be listed: malware lives
+  in S3 buckets too), shared suffixes like `co.uk`, and big sites;
+- it doesn't list a whole top-level domain;
+- it hasn't shrunk or grown by more than half since the last good copy;
+- at most 10% of its lines aren't domain names (more means the format changed).
+
+IP addresses are skipped: nobody looks one up, so DNS can't block it. That's 87% of the
+URLhaus list. The stored copy is checked against a SHA-256 written next to it, so a copy edited
+behind the server's back isn't used. 133,789 names take 16 MiB; rebuilding the rules after an
+update takes 0.09 s, off the answer path.
+
 ### Query log
 
 `--query-log queries.db` writes every reply sent to SQLite: time, client, name, type, result,
@@ -203,6 +241,9 @@ app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/policy.py     block and allow lists
 app/querylog.py   the query log: bounded queue, SQLite writer, retention, hashing
+app/feeds.py      download, check and store threat feeds
+app/updater.py    refreshes feeds and reloads edited lists in the background
+app/never_block.txt  names no feed may block
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
@@ -225,7 +266,11 @@ tests/
   at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
 - The query log has no reader yet: query it with `sqlite3` until the admin page (phase 6).
-- Lists are read once at start; changing one means a restart (reloading comes with the feeds).
+- On the very first start, nothing from a feed is blocked until it has downloaded (2 to 11
+  seconds here). After that, the stored copy covers restarts.
+- abuse.ch's own URLhaus exports need a free Auth-Key since October 2026, so the CC0 copy from
+  malware-filter is used; it's about 12 hours behind.
+- Feeds lag behind new domains by hours to days. That's what detection (next phases) is for.
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.
 - On a home network the rate limiter puts all devices behind one /24 into the same buckets,
