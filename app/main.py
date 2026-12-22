@@ -1,6 +1,7 @@
 import argparse
 import ipaddress
 import logging
+import signal
 import socket
 import sys
 import threading
@@ -12,10 +13,11 @@ from pathlib import Path
 
 from app.forwarder import Forwarder
 from app.message import EDE, EDE_BLOCKED, FormatError, Message, Rcode, Type, edns_options
-from app.policy import DomainList, Policy, load_list
+from app.policy import Block, DomainList, Policy, load_list
+from app.querylog import Entry, LogError, QueryLog, load_key
 from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
-from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, handle, truncated_reply
+from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, decide, truncated_reply
 from app.tcp import TcpServer
 from app.zone import Zone, ZoneError, load
 
@@ -66,28 +68,66 @@ class Limited:
 
 
 def describe(reply: bytes) -> str:
-    """name, type and result of a reply we built, for the query log."""
+    """name, type and result of a reply we built, for the console."""
     try:
         message = Message.parse(reply)
     except FormatError:
         return "unreadable reply"
+    return describe_message(message, block_reason(message))
+
+
+def describe_message(message: Message, reason: str | None = None) -> str:
     rcode = Rcode(message.header.rcode).name
     if not message.questions:
         return f"- - {rcode}"
     question = message.questions[0]
     qtype = Type(question.type).name if question.type in Type else str(question.type)
     flags = " TC" if message.header.tc else ""
-    return f"{question.name} {qtype} {rcode}{flags}{blocked_note(message)}"
+    return f"{question.name} {qtype} {rcode}{flags}" + (f" blocked: {reason}" if reason else "")
 
 
-def blocked_note(message: Message) -> str:
+def block_reason(message: Message) -> str | None:
     """The reason for a block, if the reply carries our Extended DNS Error for one."""
     for record in message.additionals:
         if record.type == Type.OPT:
             for code, data in edns_options(record):
                 if code == EDE and data[:2] == EDE_BLOCKED.to_bytes(2, "big"):
-                    return " blocked: " + data[2:].decode("utf-8", "replace")
-    return ""
+                    return data[2:].decode("utf-8", "replace")
+    return None
+
+
+def record(
+    reply: bytes,
+    client: str,
+    transport: str,
+    querylog: QueryLog | None,
+    block: Block | None = None,
+) -> None:
+    """A line on the console and a row in the query log for a reply we sent. The reply is
+    parsed once for both; the row goes on the log's queue, which never waits. The block
+    comes from the policy, not the reply: a client without EDNS never gets the reason."""
+    try:
+        message = Message.parse(reply)
+    except FormatError:
+        log.info("%s unreadable reply", client)
+        return
+    reason = str(block) if block else None
+    tcp = " (tcp)" if transport == "tcp" else ""
+    log.info("%s %s%s", client, describe_message(message, reason), tcp)
+    if querylog is None or not message.questions:
+        return
+    question = message.questions[0]
+    querylog.put(
+        Entry(
+            time.time(),
+            client,
+            question.name,
+            question.type,
+            message.header.rcode,
+            reason,
+            transport,
+        )
+    )
 
 
 def serve_tcp(
@@ -111,6 +151,7 @@ def serve(
     tcp: bool = True,
     limiter: RateLimiter | None = None,
     policy: Policy | None = None,
+    querylog: QueryLog | None = None,
 ) -> None:
     """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
 
@@ -118,7 +159,8 @@ def serve(
     else. At most `workers * 4` queries wait at once; past that, packets are dropped rather
     than queued without limit (a flood should cost the flooder, not our memory). With a
     `limiter`, UDP replies are rate limited per client network and response; TCP isn't, since
-    it can't be spoofed and has its own connection cap."""
+    it can't be spoofed and has its own connection cap. With a `querylog`, every reply sent
+    is logged after it's sent; rate-limited and dropped packets are only counted."""
     slots = threading.BoundedSemaphore(workers * 4)
     limited = Limited()
     with ExitStack() as stack:
@@ -133,15 +175,19 @@ def serve(
             log.info("listening on %s:%d/tcp", host, port)
 
             def respond(packet: bytes, client: str) -> bytes | None:
-                reply = handle(packet, zone, forwarder, client, allow, TCP_LIMIT, policy)
-                log.info("%s %s (tcp)", client, describe(reply) if reply else "dropped")
-                return reply
+                outcome = decide(packet, zone, forwarder, client, allow, TCP_LIMIT, policy)
+                if outcome.reply is None:
+                    log.info("%s dropped (tcp)", client)
+                else:
+                    record(outcome.reply, client, "tcp", querylog, outcome.block)
+                return outcome.reply
 
             threading.Thread(target=serve_tcp, args=(listener, respond), daemon=True).start()
 
         def answer(packet: bytes, client: tuple[str, int]) -> None:
             try:
-                reply = handle(packet, zone, forwarder, client[0], allow, policy=policy)
+                outcome = decide(packet, zone, forwarder, client[0], allow, policy=policy)
+                reply = outcome.reply
                 if reply is None:
                     log.info("%s dropped (not a query)", client[0])
                     return
@@ -154,8 +200,12 @@ def serve(
                             sock.sendto(reply, client)
                         return
                 limited.report_if_due()
-                log.info("%s %s", client[0], describe(reply))
-                sock.sendto(reply, client)
+                try:
+                    sock.sendto(reply, client)
+                except OSError as error:  # an unreachable client is its problem, not ours
+                    log.warning("couldn't reply to %s: %s", client[0], error)
+                # logged even if the send failed: the query still happened
+                record(reply, client[0], "udp", querylog, outcome.block)
             except OSError as error:  # an unreachable client is its problem, not ours
                 log.warning("couldn't reply to %s: %s", client[0], error)
             except Exception:  # one bad packet must never stop the server
@@ -220,6 +270,29 @@ def build_policy(blocklists: list[Path], allowlists: list[Path]) -> Policy | Non
     return policy
 
 
+def open_query_log(path: Path, retention_days: int, hash_clients: bool) -> QueryLog:
+    """The log, or exit with why not. The hashing key sits next to the database, so the
+    hashes stay the same across restarts."""
+    try:
+        key = load_key(path.with_suffix(".key")) if hash_clients else None
+        querylog = QueryLog(path, retention_days, key)
+    except LogError as error:
+        sys.exit(str(error))
+    log.info(
+        "logging queries to %s for %d days%s",
+        path,
+        retention_days,
+        ", clients hashed" if hash_clients else "",
+    )
+    return querylog
+
+
+def stop(signum: int, frame: object) -> None:
+    """SIGTERM (docker stop, systemd) ends the server the way Ctrl+C does, so the query
+    log still writes what's queued."""
+    raise KeyboardInterrupt
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m app.main")
     # Loopback by default: a DNS server open to the internet is an amplification tool.
@@ -269,9 +342,23 @@ def main(argv: list[str] | None = None) -> None:
         default=[],
         help="file of domains never to block, whatever a blocklist says",
     )
+    parser.add_argument("--query-log", type=Path, help="SQLite file to log every query to")
+    parser.add_argument(
+        "--retention-days", type=int, help="days of the query log to keep (default: 30)"
+    )
+    parser.add_argument(
+        "--hash-clients",
+        action="store_true",
+        help="log a keyed hash of each client address, not the address",
+    )
     args = parser.parse_args(argv)
     if args.allowlist and not args.blocklist:
         parser.error("--allowlist only makes sense with --blocklist")
+    if (args.hash_clients or args.retention_days is not None) and not args.query_log:
+        parser.error("--hash-clients and --retention-days only make sense with --query-log")
+    retention_days = 30 if args.retention_days is None else args.retention_days
+    if retention_days < 1:
+        parser.error("--retention-days must be at least 1")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     zone = None
     if args.zone:
@@ -296,8 +383,29 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as error:
             parser.error(str(error))
     policy = build_policy(args.blocklist, args.allowlist)
-    serve(args.host, args.port, zone, recursor, allow, args.workers, limiter=limiter, policy=policy)
+    querylog = None
+    if args.query_log:
+        querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        serve(
+            args.host,
+            args.port,
+            zone,
+            recursor,
+            allow,
+            args.workers,
+            limiter=limiter,
+            policy=policy,
+            querylog=querylog,
+        )
+    finally:
+        if querylog is not None:
+            querylog.close()  # writes what's still queued
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:  # Ctrl+C or SIGTERM: a normal stop, not a crash
+        log.info("stopped")

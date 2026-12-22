@@ -2,7 +2,7 @@
 
 import ipaddress
 import struct
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Protocol
 
 from app.message import (
@@ -129,7 +129,18 @@ def blocked_reply(
     return fit(Message(header, query.questions, [], []), limit, opt)
 
 
-def handle(
+@dataclass(frozen=True)
+class Outcome:
+    reply: bytes | None
+    block: Block | None = None  # for the query log: a client without EDNS never sees the reason
+
+
+def handle(*args, **kwargs) -> bytes | None:
+    """The reply to send, or None to send nothing. See decide() for the arguments."""
+    return decide(*args, **kwargs).reply
+
+
+def decide(
     packet: bytes,
     zone: Zone | None = None,
     forwarder: Recursor | None = None,
@@ -137,59 +148,61 @@ def handle(
     allow: Networks = LOOPBACK,
     limit: int = UDP_LIMIT,
     policy: Policy | None = None,
-) -> bytes | None:
-    """The reply to send, or None to send nothing. Names in the zone are answered for anyone;
-    everything else is forwarded only for clients in `allow`, since an open resolver is a
-    tool for amplification attacks on third parties. `limit` is the transport's own limit:
-    UDP_LIMIT means UDP, where an EDNS query may raise it. A name the `policy` blocks gets
-    NXDOMAIN, zone names included, but only where we'd otherwise answer: anyone else still
-    gets REFUSED and learns nothing about the lists."""
+) -> Outcome:
+    """The reply to send (None: send nothing), and the block if the policy made one.
+
+    Names in the zone are answered for anyone; everything else is forwarded only for clients
+    in `allow`, since an open resolver is a tool for amplification attacks on third parties.
+    `limit` is the transport's own limit: UDP_LIMIT means UDP, where an EDNS query may raise
+    it. A name the `policy` blocks gets NXDOMAIN, zone names included, but only where we'd
+    otherwise answer: anyone else still gets REFUSED and learns nothing about the lists."""
     if len(packet) < 2:
-        return None  # not even an ID to answer to
+        return Outcome(None)  # not even an ID to answer to
     try:
         header = Header.parse(packet)
     except FormatError:
         (query_id,) = struct.unpack_from("!H", packet)
-        return error_reply(Header(id=query_id), Rcode.FORMERR)
+        return Outcome(error_reply(Header(id=query_id), Rcode.FORMERR))
     if header.qr:
-        return None  # a reply, not a query: answering it could start a loop between servers
+        # a reply, not a query: answering it could start a loop between servers
+        return Outcome(None)
     try:
         message = Message.parse(packet)
     except FormatError:
-        return error_reply(header, Rcode.FORMERR)
+        return Outcome(error_reply(header, Rcode.FORMERR))
     try:
         edns = find_edns(message)
     except FormatError:
-        return error_reply(header, Rcode.FORMERR)
+        return Outcome(error_reply(header, Rcode.FORMERR))
     opt = [opt_record()] if edns else []
     if edns and edns.version != 0:  # we only speak EDNS version 0
-        return error_reply(header, Rcode.BADVERS, message, opt=[opt_record(Rcode.BADVERS)])
+        return Outcome(error_reply(header, Rcode.BADVERS, message, opt=[opt_record(Rcode.BADVERS)]))
     if limit == UDP_LIMIT:
         limit = udp_limit(edns)
     if header.opcode != QUERY:
-        return error_reply(header, Rcode.NOTIMP, message, opt=opt)
+        return Outcome(error_reply(header, Rcode.NOTIMP, message, opt=opt))
     if len(message.questions) != 1:
         # in practice nobody sends more than one
-        return error_reply(header, Rcode.FORMERR, opt=opt)
+        return Outcome(error_reply(header, Rcode.FORMERR, opt=opt))
     (question,) = message.questions
     recursion = forwarder is not None and allowed(client, allow)
     if question.type == Type.ANY:
         # RFC 8482 lets servers decline ANY; a tiny query with a huge reply is the classic
         # amplification attack.
-        return error_reply(header, Rcode.NOTIMP, message, recursion, opt)
+        return Outcome(error_reply(header, Rcode.NOTIMP, message, recursion, opt))
     if question.cls != Class.IN:
-        return error_reply(header, Rcode.REFUSED, message, recursion, opt)
+        return Outcome(error_reply(header, Rcode.REFUSED, message, recursion, opt))
     in_zone = zone is not None and zone.contains(question.name)
     if policy is not None and (in_zone or (recursion and header.rd)):
         block = policy.check(question.name)
         if block is not None:
-            return blocked_reply(message, recursion, block, edns is not None, limit)
+            return Outcome(blocked_reply(message, recursion, block, edns is not None, limit), block)
     reply_header = Header(id=header.id, qr=True, rd=header.rd, ra=recursion, opcode=header.opcode)
     if in_zone:
         cut = zone.delegation(question.name)
         if cut is not None:  # handed to a child zone: a referral, not an answer
             ns, glue = cut
-            return fit(Message(reply_header, message.questions, [], ns, glue), limit, opt)
+            return Outcome(fit(Message(reply_header, message.questions, [], ns, glue), limit, opt))
         found = zone.lookup(question.name, question.type)
         reply_header = replace(reply_header, aa=True, rcode=found.rcode)
         answers = found.answers
@@ -198,8 +211,8 @@ def handle(
         reply_header = replace(reply_header, rcode=found.rcode)
         answers = as_asked(question, found.answers)
     else:
-        return error_reply(header, Rcode.REFUSED, message, recursion, opt)
+        return Outcome(error_reply(header, Rcode.REFUSED, message, recursion, opt))
     if policy is not None and (block := cname_block(policy, question, answers)) is not None:
-        return blocked_reply(message, recursion, block, edns is not None, limit)
+        return Outcome(blocked_reply(message, recursion, block, edns is not None, limit), block)
     reply = Message(reply_header, message.questions, answers, found.authorities)
-    return fit(reply, limit, opt)
+    return Outcome(fit(reply, limit, opt))

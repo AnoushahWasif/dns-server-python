@@ -24,7 +24,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Response rate limiting per client network and response (like BIND's RRL), with slip | done |
 | EDNS(0): bigger UDP replies (up to 1232 bytes), the OPT record, BADVERS, and on upstream queries | done |
 | Blocklists and an allowlist, with the reason in an Extended DNS Error; CNAME targets checked too | done |
-| Query log, threat feeds, DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
+| Query log in SQLite: never slows an answer, 30-day retention, optional hashed clients | done |
+| Threat feeds, DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -34,7 +35,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 351 tests
+uv run pytest                                                 # 387 tests
 ```
 
 ```
@@ -157,6 +158,40 @@ names listed, and from 7,327 to 6,822 with a million (94 MiB of memory): about 7
 forwarded query takes milliseconds, so there the check is lost in the noise. Blocked names get
 faster, since they skip the lookup. `python -m scripts.bench_policy` measures it.
 
+### Query log
+
+`--query-log queries.db` writes every reply sent to SQLite: time, client, name, type, result,
+the block reason if there was one, and UDP or TCP. It's what detection will read.
+
+```
+$ uv run python -m app.main --forward 1.1.1.1 --blocklist examples/threats.txt --query-log queries.db --hash-clients
+$ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM queries"
+4046cf0a7ebfe2a1|example.com|3|example.com is on the threats list|udp
+4046cf0a7ebfe2a1|www.wikipedia.org|0||udp
+4046cf0a7ebfe2a1|example.com|3|example.com is on the threats list|tcp
+```
+
+- **It never slows an answer.** The row goes on a bounded queue after the reply is sent, and a
+  writer thread inserts batches. If the queue is full (a flood, a stuck disk), the row is
+  dropped and counted, and a warning says how many every 10 seconds. With three servers side by
+  side on this laptop, median latency was the same with no log, with a log, and with a log
+  whose writer was stuck and dropping everything (285 to 304 µs); p99 was 1 to 11% higher with
+  the log. The writer manages 130,000 to 190,000 rows a second, far more than this server
+  answers, so in practice rows are only lost when the disk stops. A failed write (a full disk)
+  is counted too, and DNS carries on.
+- **It forgets.** Rows older than `--retention-days` (30 by default) are deleted at start and
+  every hour. A DNS log is everyone's browsing history.
+- **`--hash-clients`** stores a keyed hash (HMAC-SHA256, 64 bits) of each address instead of the
+  address. The key is made on first use and kept next to the database (`queries.key`), so a
+  device keeps the same hash across restarts. Hashes can still be linked to each other; that's
+  what lets detection group by device.
+- The database and key are created readable by their owner only, and the server won't start if
+  others can read them (on Linux and macOS; Windows has no mode bits to check).
+- Rate-limited and dropped packets are counted, not logged. SIGTERM stops the server the way
+  Ctrl+C does, so queued rows are written.
+
+`python -m scripts.bench_querylog` measures it.
+
 ## Structure
 
 ```
@@ -167,12 +202,13 @@ app/main.py       UDP and TCP listeners and the query log
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/policy.py     block and allow lists
+app/querylog.py   the query log: bounded queue, SQLite writer, retention, hashing
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
 examples/         an example zone, block and allow lists
-scripts/          the policy benchmark
+scripts/          benchmarks for the policy and the query log
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
 tests/
@@ -188,6 +224,7 @@ tests/
 - At most 500 TCP connections at once. On Windows the selector is `select()`, which takes
   at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
+- The query log has no reader yet: query it with `sqlite3` until the admin page (phase 6).
 - Lists are read once at start; changing one means a restart (reloading comes with the feeds).
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.

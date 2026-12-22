@@ -10,7 +10,7 @@ from app.forwarder import Forwarder
 from app.main import Limited, main, serve, upstream
 from app.message import Header, Message, Question, Rcode, Type
 from app.ratelimit import Decision, RateLimiter
-from app.server import LOOPBACK, allowed, handle, truncated_reply
+from app.server import LOOPBACK, Outcome, allowed, handle, truncated_reply
 from app.zone import load, parse
 from tests.fakes import a, answering, udp_round_trip
 
@@ -222,15 +222,15 @@ def test_a_flood_is_shed_not_queued(monkeypatch, caplog):
     release = threading.Event()
     handled = []
 
-    def slow_handle(packet, *args, **kwargs):
+    def slow_decide(packet, *args, **kwargs):
         release.wait(0.5)
         handled.append(packet)
-        return None
+        return Outcome(None)
 
     fake = FlakySocket()
     fake.incoming = [(QUERY, ("10.0.0.9", 53))] * 10
     monkeypatch.setattr("app.main.socket.socket", lambda *a: fake)
-    monkeypatch.setattr("app.main.handle", slow_handle)
+    monkeypatch.setattr("app.main.decide", slow_decide)
     with caplog.at_level("WARNING", logger="dns"), pytest.raises(KeyboardInterrupt):
         serve("127.0.0.1", 2053, workers=1, tcp=False)
     assert len(handled) == 4
