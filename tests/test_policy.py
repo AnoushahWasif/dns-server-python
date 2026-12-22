@@ -1,6 +1,6 @@
 import pytest
 
-from app.policy import Block, Policy, load_list, parse_list, suffixes, valid_name
+from app.policy import Block, LivePolicy, Policy, load_list, parse_list, suffixes, valid_name
 
 
 def policy(blocked=(), allowed=(), source="local"):
@@ -128,3 +128,10 @@ def test_allows_covers_names_under_an_allowed_one():
     rules = policy([], ["ok.example"])
     assert rules.allows("OK.example.") and rules.allows("a.ok.example")
     assert not rules.allows("example") and not rules.allows("notok.example")
+
+
+def test_a_live_policy_answers_with_whatever_it_holds_now():
+    live = LivePolicy(policy(["evil.example"]))
+    assert live.check("evil.example") is not None
+    live.current = policy([], ["evil.example"])
+    assert live.check("evil.example") is None and live.allows("evil.example")

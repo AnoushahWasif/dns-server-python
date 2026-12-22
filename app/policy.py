@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 MAX_NAME = 253  # in text form, without the trailing dot
 # Letters, digits, hyphens and underscores (_dmarc, _sip). No hyphen at either end.
@@ -94,3 +95,25 @@ class Policy:
             if (source := self._blocked.get(p)) is not None:
                 return Block(source, p)
         return None
+
+
+class Rules(Protocol):
+    """What the server asks: a Policy, or a LivePolicy that wraps one."""
+
+    def check(self, name: str) -> Block | None: ...
+
+    def allows(self, name: str) -> bool: ...
+
+
+class LivePolicy:
+    """A Policy that can be replaced while queries are being answered. Replacing it is one
+    assignment, so a lookup sees the old rules or the new ones, never half of each."""
+
+    def __init__(self, policy: Policy):
+        self.current = policy
+
+    def check(self, name: str) -> Block | None:
+        return self.current.check(name)
+
+    def allows(self, name: str) -> bool:
+        return self.current.allows(name)
