@@ -213,3 +213,17 @@ def test_a_key_others_can_read_is_refused(tmp_path):
     path.chmod(0o640)
     with pytest.raises(LogError, match="chmod 600"):
         load_key(path)
+
+
+def test_close_gives_up_on_a_stuck_writer_instead_of_hanging(path, caplog):
+    querylog = Stalled(path, max_queue=1, batch=1, clock=lambda: NOW)
+    for i in range(5):  # one taken by the stuck writer, one queued, the rest dropped
+        querylog.put(entry(f"n{i}.example"))
+    start = time.monotonic()
+    with caplog.at_level("WARNING", logger="dns"):
+        querylog.close(wait=0.3)
+    assert time.monotonic() - start < 2
+    assert "writer still stuck" in caplog.text
+    querylog.go.set()  # the disk comes back: now closing works, and the thread ends
+    querylog.close()
+    assert not querylog._thread.is_alive()

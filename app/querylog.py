@@ -155,9 +155,14 @@ class QueryLog:
                 self.dropped += 1
 
     def close(self, wait: float = 10.0) -> None:
-        """Write what's queued, then stop."""
-        self._queue.put(None)
+        """Write what's queued, then stop. Gives up after `wait` seconds: a stuck disk must
+        not stop the server from shutting down."""
+        with contextlib.suppress(queue.Full):
+            self._queue.put(None, timeout=wait)
         self._thread.join(wait)
+        if self._thread.is_alive():
+            log.warning("query log: writer still stuck after %.0fs; queued rows lost", wait)
+            return  # closing the connection under the writer's feet would only add errors
         self._db.close()
 
     def _run(self) -> None:
