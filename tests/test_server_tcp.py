@@ -130,10 +130,12 @@ def test_the_same_question_truncated_over_udp_and_whole_over_tcp(full_server):
 def test_idle_connections_take_no_threads():
     sock, port = start(max_connections=300, idle=5)
     time.sleep(0.1)
-    before = threading.active_count()
+    # compared as sets: a thread from an earlier test ending meanwhile isn't a failure
+    before = set(threading.enumerate())
     conns = [socket.create_connection(("127.0.0.1", port), timeout=2) for _ in range(200)]
     time.sleep(0.2)
-    assert threading.active_count() == before  # the old loop needed 200 more
+    started = [t.name for t in set(threading.enumerate()) - before]
+    assert started == []  # the old loop needed 200 more
     conns[-1].sendall(frame(query(id_=7)))
     assert Message.parse(read_message(conns[-1], 2)).header.id == 7
     for conn in conns:
