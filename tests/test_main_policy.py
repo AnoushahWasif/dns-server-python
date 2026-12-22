@@ -52,7 +52,7 @@ def test_several_lists_add_up(started, tmp_path):
             write(tmp_path, "b.txt", "two.example\n"),
         ]
     )
-    assert started["policy"].blocked_count == 2
+    assert started["policy"].current.blocked_count == 2
 
 
 def test_an_allowlist_alone_is_a_usage_error(tmp_path, capsys):
@@ -82,20 +82,20 @@ def test_a_file_in_the_wrong_format_stops_the_start(tmp_path):
 def test_some_bad_lines_are_a_warning_with_their_numbers(started, tmp_path, caplog):
     text = "evil.example\n" + "http://x/\n" * 7
     main(["--blocklist", write(tmp_path, "threats.txt", text)])
-    assert started["policy"].blocked_count == 1
+    assert started["policy"].current.blocked_count == 1
     assert "skipped 7 bad lines (2, 3, 4, 5, 6...)" in caplog.text
 
 
 def test_an_empty_blocklist_blocks_nothing_but_starts(started, tmp_path):
     main(["--blocklist", write(tmp_path, "threats.txt", "# nothing yet\n")])
-    assert started["policy"].blocked_count == 0
+    assert started["policy"].current.blocked_count == 0
 
 
 def test_two_blocklists_with_the_same_name_stop_the_start(tmp_path):
     (tmp_path / "x").mkdir()
     first = write(tmp_path, "threats.txt", "a.example\n")
     second = write(tmp_path / "x", "threats.txt", "b.example\n")
-    with pytest.raises(SystemExit, match="same file name"):
+    with pytest.raises(SystemExit, match="two lists are called threats"):
         main(["--blocklist", first, "--blocklist", second])
 
 
