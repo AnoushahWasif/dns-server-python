@@ -41,6 +41,7 @@ def web():
     """A local web server; tests add routes as functions of the request handler."""
     Handler.routes = {}
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = False  # so server_close() waits for them: no threads left behind
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
     yield base, Handler.routes

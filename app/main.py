@@ -409,8 +409,12 @@ def main(argv: list[str] | None = None) -> None:
             parser.error(str(error))
     updater = build_updater(args)
     stopping = threading.Event()
+    updating = None
     if updater is not None:
-        threading.Thread(target=updater.run, args=(stopping,), name="updater", daemon=True).start()
+        updating = threading.Thread(
+            target=updater.run, args=(stopping,), name="updater", daemon=True
+        )
+        updating.start()
     querylog = None
     if args.query_log:
         querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
@@ -429,6 +433,8 @@ def main(argv: list[str] | None = None) -> None:
         )
     finally:
         stopping.set()
+        if updating is not None:
+            updating.join(5)  # it may be mid-download; daemon, so it can't hold up the exit
         if querylog is not None:
             querylog.close()  # writes what's still queued
 
