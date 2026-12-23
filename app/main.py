@@ -11,6 +11,10 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
+from app.detect.detector import Detector
+from app.detect.model import ModelError
+from app.detect.model import load as load_model
+from app.detect.tunnel import load_never_flag
 from app.feeds import FEED_NAME, KNOWN_FEEDS, FeedStore
 from app.forwarder import Forwarder
 from app.message import EDE, EDE_BLOCKED, FormatError, Message, Rcode, Type, edns_options
@@ -291,6 +295,24 @@ def open_query_log(path: Path, retention_days: int, hash_clients: bool) -> Query
     return querylog
 
 
+def build_detector(path: Path) -> Detector:
+    """The detector on the query log the server just opened. A model file that doesn't check
+    out turns DGA detection off, not the server (docs/SENSOR.md, S8)."""
+    try:
+        model = load_model()
+    except ModelError as error:
+        log.warning("DGA detection off: %s", error)
+        model = None
+    try:
+        detector = Detector(path, model, load_never_flag())
+    except LogError as error:
+        sys.exit(str(error))
+    log.info(
+        "detection on: tunnelling rules%s, every minute", " and the DGA model" if model else ""
+    )
+    return detector
+
+
 def stop(signum: int, frame: object) -> None:
     """SIGTERM (docker stop, systemd) ends the server the way Ctrl+C does, so the query
     log still writes what's queued."""
@@ -371,6 +393,11 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="log a keyed hash of each client address, not the address",
     )
+    parser.add_argument(
+        "--detect",
+        action="store_true",
+        help="flag DGA names and DNS tunnels in the query log every minute (needs --query-log)",
+    )
     args = parser.parse_args(argv)
     if args.allowlist and not (args.blocklist or args.feed):
         parser.error("--allowlist only makes sense with --blocklist or --feed")
@@ -381,6 +408,8 @@ def main(argv: list[str] | None = None) -> None:
         )
     if (args.hash_clients or args.retention_days is not None) and not args.query_log:
         parser.error("--hash-clients and --retention-days only make sense with --query-log")
+    if args.detect and not args.query_log:
+        parser.error("--detect reads the query log: give --query-log too")
     retention_days = 30 if args.retention_days is None else args.retention_days
     if retention_days < 1:
         parser.error("--retention-days must be at least 1")
@@ -418,6 +447,15 @@ def main(argv: list[str] | None = None) -> None:
     querylog = None
     if args.query_log:
         querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
+    detecting = None
+    if args.detect:
+        detecting = threading.Thread(
+            target=build_detector(args.query_log).run,
+            args=(stopping,),
+            name="detector",
+            daemon=True,
+        )
+        detecting.start()
     signal.signal(signal.SIGTERM, stop)
     try:
         serve(
@@ -435,6 +473,8 @@ def main(argv: list[str] | None = None) -> None:
         stopping.set()
         if updating is not None:
             updating.join(5)  # it may be mid-download; daemon, so it can't hold up the exit
+        if detecting is not None:
+            detecting.join(5)  # a run over a big window may be under way
         if querylog is not None:
             querylog.close()  # writes what's still queued
 
