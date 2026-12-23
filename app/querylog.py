@@ -4,6 +4,7 @@
 import contextlib
 import hashlib
 import hmac
+import json
 import logging
 import os
 import queue
@@ -12,13 +13,13 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
 from pathlib import Path
 
 log = logging.getLogger("dns")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 SCHEMA = """
 CREATE TABLE queries (
     id INTEGER PRIMARY KEY,
@@ -31,6 +32,24 @@ CREATE TABLE queries (
     transport TEXT NOT NULL    -- udp or tcp
 );
 CREATE INDEX queries_time ON queries (time);
+"""
+# Added in schema 2: what the detector found. One row per kind, rule, client and domain; a
+# finding that keeps firing updates last_seen and times instead of adding rows.
+FLAGS = """
+CREATE TABLE flags (
+    id INTEGER PRIMARY KEY,
+    first_seen REAL NOT NULL,
+    last_seen REAL NOT NULL,
+    client TEXT NOT NULL,
+    domain TEXT NOT NULL,      -- the registered domain
+    kind TEXT NOT NULL,        -- dga or tunnel
+    rule TEXT NOT NULL,
+    reason TEXT NOT NULL,      -- in plain words, with the numbers
+    details TEXT NOT NULL,     -- the numbers as JSON
+    times INTEGER NOT NULL DEFAULT 1,
+    UNIQUE (kind, rule, client, domain)
+);
+CREATE INDEX flags_last_seen ON flags (last_seen);
 """
 DAY = 86_400
 PURGE_EVERY = 3600.0  # seconds between deletes of rows past the retention period
@@ -51,6 +70,32 @@ class Entry:
     rcode: int
     blocked: str | None
     transport: str
+
+
+@dataclass(frozen=True)
+class Flag:
+    client: str
+    domain: str
+    kind: str
+    rule: str
+    reason: str
+    details: dict = field(default_factory=dict)
+
+
+def save_flags(db: sqlite3.Connection, flags: Iterable[Flag], now: float) -> None:
+    """Add new findings and refresh ones already there, in one transaction."""
+    with db:
+        db.executemany(
+            "INSERT INTO flags (first_seen, last_seen, client, domain, kind, rule, reason, details)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (kind, rule, client, domain) DO UPDATE SET"
+            " last_seen = excluded.last_seen, reason = excluded.reason,"
+            " details = excluded.details, times = times + 1",
+            [
+                (now, now, f.client, f.domain, f.kind, f.rule, f.reason, json.dumps(f.details))
+                for f in flags
+            ],
+        )
 
 
 def check_private(path: Path) -> None:
@@ -142,7 +187,9 @@ class QueryLog:
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")  # with WAL: safe, and no fsync per batch
             if version == 0:
-                db.executescript(SCHEMA + f"PRAGMA user_version={SCHEMA_VERSION};")
+                db.executescript(SCHEMA + FLAGS + f"PRAGMA user_version={SCHEMA_VERSION};")
+            elif version == 1:  # a log from before flags: keep its rows
+                db.executescript(f"BEGIN; {FLAGS} PRAGMA user_version=2; COMMIT;")
         except (OSError, sqlite3.Error) as error:
             raise LogError(f"can't open the query log {self.path}: {error}") from None
         return db
@@ -220,10 +267,10 @@ class QueryLog:
 
     def _purge(self) -> None:
         try:
+            cutoff = self.clock() - self.retention
             with self._db:
-                self._db.execute(
-                    "DELETE FROM queries WHERE time < ?", (self.clock() - self.retention,)
-                )
+                self._db.execute("DELETE FROM queries WHERE time < ?", (cutoff,))
+                self._db.execute("DELETE FROM flags WHERE last_seen < ?", (cutoff,))
         except sqlite3.Error as error:
             self._last_error = str(error)
 
