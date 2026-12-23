@@ -37,7 +37,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 528 tests
+uv run pytest                                                 # 533 tests
 ```
 
 ```
@@ -219,7 +219,11 @@ $ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM querie
   answers, so in practice rows are only lost when the disk stops. A failed write (a full disk)
   is counted too, and DNS carries on.
 - **It forgets.** Rows older than `--retention-days` (30 by default) are deleted at start and
-  every hour. A DNS log is everyone's browsing history.
+  every hour, and so are flags nobody has seen for that long. A DNS log is everyone's browsing
+  history.
+- The same file has a `flags` table for what detection finds: one row per kind, rule, device
+  and domain, with the reason in words and the numbers as JSON. A log made by an older version
+  gets the table added on start, rows kept.
 - **`--hash-clients`** stores a keyed hash (HMAC-SHA256, 64 bits) of each address instead of the
   address. The key is made on first use and kept next to the database (`queries.key`), so a
   device keeps the same hash across restarts. Hashes can still be linked to each other; that's

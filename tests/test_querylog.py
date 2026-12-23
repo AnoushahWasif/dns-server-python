@@ -8,13 +8,17 @@ import pytest
 
 from app.querylog import (
     DAY,
+    SCHEMA,
+    SCHEMA_VERSION,
     Entry,
+    Flag,
     LogError,
     QueryLog,
     check_private,
     create_private,
     hash_client,
     load_key,
+    save_flags,
 )
 
 NOW = 1_800_000_000.0
@@ -140,7 +144,7 @@ def test_nothing_lost_means_no_warning(path, caplog):
 def test_a_log_from_a_newer_version_is_refused(path):
     QueryLog(path).close()
     with sqlite3.connect(path) as db:
-        db.execute("PRAGMA user_version=2")
+        db.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
     with pytest.raises(LogError, match="newer version"):
         QueryLog(path)
 
@@ -227,3 +231,67 @@ def test_close_gives_up_on_a_stuck_writer_instead_of_hanging(path, caplog):
     querylog.go.set()  # the disk comes back: now closing works, and the thread ends
     querylog.close()
     assert not querylog._thread.is_alive()
+
+
+def flag_rows(path):
+    with sqlite3.connect(path) as db:
+        db.row_factory = sqlite3.Row
+        return [dict(row) for row in db.execute("SELECT * FROM flags ORDER BY id")]
+
+
+def a_flag(rule="many_names", domain="tunnel.example", reason="300 names", details=None):
+    return Flag("192.168.1.20", domain, "tunnel", rule, reason, details or {"names": 300})
+
+
+def test_a_log_from_before_flags_is_moved_up_and_keeps_its_rows(path):
+    path.parent.mkdir()
+    with sqlite3.connect(path) as db:
+        db.executescript(SCHEMA + "PRAGMA user_version=1;")
+        db.execute(
+            "INSERT INTO queries (time, client, name, qtype, rcode, blocked, transport)"
+            " VALUES (?, 'c', 'old.example', 1, 0, NULL, 'udp')",
+            (NOW,),
+        )
+    if os.name != "nt":
+        path.chmod(0o600)
+    QueryLog(path, clock=lambda: NOW).close()
+    assert rows(path, "name") == [("old.example",)]
+    with sqlite3.connect(path) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert flag_rows(path) == []
+
+
+def test_a_flag_is_saved_with_its_reason_and_numbers(path):
+    QueryLog(path).close()
+    with sqlite3.connect(path) as db:
+        save_flags(db, [a_flag()], NOW)
+    [row] = flag_rows(path)
+    assert row["kind"] == "tunnel" and row["rule"] == "many_names"
+    assert row["reason"] == "300 names" and row["details"] == '{"names": 300}'
+    assert row["first_seen"] == row["last_seen"] == NOW and row["times"] == 1
+
+
+def test_a_finding_that_keeps_firing_updates_its_row(path):
+    QueryLog(path).close()
+    with sqlite3.connect(path) as db:
+        save_flags(db, [a_flag()], NOW)
+        save_flags(db, [a_flag(reason="450 names", details={"names": 450})], NOW + 60)
+    [row] = flag_rows(path)
+    assert row["first_seen"] == NOW and row["last_seen"] == NOW + 60
+    assert row["times"] == 2 and row["reason"] == "450 names"
+
+
+def test_another_rule_or_domain_is_its_own_row(path):
+    QueryLog(path).close()
+    with sqlite3.connect(path) as db:
+        save_flags(db, [a_flag(), a_flag(rule="long_names"), a_flag(domain="b.example")], NOW)
+    assert len(flag_rows(path)) == 3
+
+
+def test_flags_past_the_retention_period_are_deleted(path):
+    QueryLog(path).close()
+    with sqlite3.connect(path) as db:
+        save_flags(db, [a_flag(domain="old.example")], NOW - 31 * DAY)
+        save_flags(db, [a_flag(domain="recent.example")], NOW - 29 * DAY)
+    QueryLog(path, retention_days=30, clock=lambda: NOW).close()
+    assert [row["domain"] for row in flag_rows(path)] == ["recent.example"]
