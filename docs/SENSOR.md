@@ -140,7 +140,13 @@ readable by its owner only.
   Python. Internationalised `xn--` names aren't scored.
 - **Tunnelling, per client and registered domain over a window:** many distinct subdomains, long
   labels, high entropy in the labels, many TXT or NULL queries. Rules with thresholds tuned on data,
-  each flag saying which rule fired and the numbers.
+  each flag saying which rule fired and the numbers. Built in phase 5: three rules (many different
+  names, many names of 52+ characters in front of the domain, many TXT/NULL/MX/SRV/KEY lookups)
+  over 10 minutes and over a day. Entropy is reported in the numbers, not used as a rule: on the
+  generated data, hex tunnels came out at 4.0 bits a character, below googlevideo's server names
+  on a normal day (4.3); only base32 iodine stood out (5.0). No public labelled home traffic was usable, so the
+  limits were checked on generated tunnels and a generated normal day, and a never-flag list skips
+  services that ask over DNS by design (antivirus, mail blocklists).
 
 The registered domain (`example.co.uk`, not `co.uk`) comes from the Public Suffix List, stored as a
 dated copy in the repo with a script to update it, so detection doesn't fetch anything while running.

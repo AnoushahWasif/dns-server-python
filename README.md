@@ -27,6 +27,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Query log in SQLite: never slows an answer, 30-day retention, optional hashed clients | done |
 | Threat feeds: checked before use, last good copy kept, refreshed in the background | done |
 | A model that spots malware-generated (DGA) domain names, scored in pure Python | done, not wired in yet |
+| Rules that spot DNS tunnels (data hidden in names), checked on generated traffic | done, not wired in yet |
 | Detection over the query log, admin page ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
@@ -37,7 +38,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 533 tests
+uv run pytest                                                 # 560 tests
 ```
 
 ```
@@ -265,6 +266,37 @@ dated copy of the [Public Suffix List](https://publicsuffix.org/) (MPL-2.0),
 updated with `python -m scripts.update_psl`. To retrain: `uv sync --group notebook`, then run
 the notebook (about 7 minutes here).
 
+### Tunnelling rules
+
+A tunnel hides data in query names, so it shows up as many different names under one domain,
+often long and encoded, often asking for TXT or NULL records that carry data back.
+[app/detect/tunnel.py](app/detect/tunnel.py) counts those per device and domain, over 10
+minutes for a tunnel in use and over a day for a slow leak, and each flag says which number
+crossed which limit:
+
+> 601 different names of 52+ characters under tunnel.example in 10 minutes (limit 20). Data
+> hidden in names looks like this.
+
+On generated traffic (`python -m scripts.tunnel_check`, 6 seconds):
+
+| Generated stream | Caught |
+|---|---|
+| iodine-style (base32, NULL records), 20 or 1 query a second | in the first minute |
+| dnscat2-style (hex, TXT/CNAME/MX), 5 a second; 1 every 10 s | first minute; after 3 minutes |
+| dns2tcp-style (base32, TXT), 10 a second | in the first minute |
+| Slow leak, 30 hex characters in an A lookup every 10 or 30 s | over the day |
+| Slow leak, one a minute | **missed** (1,424 names, under the day limit of 2,000) |
+| Beacon asking for TXT orders every 1 or 5 minutes | over the day |
+| A normal day: 8 devices, 48,436 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged |
+
+The tunnels are written from how each tool encodes data; no tool was run. The normal day is
+built from patterns real services use, so "nothing flagged" says the limits aren't silly,
+not what a real network will do; the pilot measures that. Making it caught one problem: ad
+frames use 32-character hex names, so the first limit for a "long" name (40) flagged them,
+and it's now 52. Antivirus and mail-blocklist services that ask questions over DNS by design
+are skipped ([never_flag.txt](app/detect/never_flag.txt)); without that, one device's
+antivirus is flagged as a tunnel.
+
 ## Structure
 
 ```
@@ -285,7 +317,7 @@ app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
 examples/         an example zone, block and allow lists
-scripts/          benchmarks, and the public suffix list updater
+scripts/          benchmarks, the public suffix list updater, generated traffic
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
 notebooks/        training and testing the DGA model
@@ -308,7 +340,9 @@ tests/
 - abuse.ch's own URLhaus exports need a free Auth-Key since October 2026, so the CC0 copy from
   malware-filter is used; it's about 12 hours behind.
 - Feeds lag behind new domains by hours to days. That's what detection (next phases) is for.
-- The DGA model isn't run on live queries yet (phase 5). Its training data is uneven: 60 to
+- A tunnel slower than about one query every 45 seconds, or spread over several domains,
+  stays under the limits. So does one that uses a domain on the never-flag list.
+- The DGA model and tunnelling rules aren't run on live queries yet (phase 5). Its training data is uneven: 60 to
   1,000 names a family from one generator each, and 24 families had too few names to use.
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.
