@@ -335,8 +335,9 @@ def test_a_client_asking_around_is_not_limited_like_a_flood(monkeypatch):
     with pytest.raises(KeyboardInterrupt):  # 16 slots, so none is shed as busy
         serve("127.0.0.1", 2053, ZONE, tcp=False, workers=4, limiter=limiter)
     replies = [Message.parse(data) for data in fake.calls]
-    # each name once; asking again is over that name's limit, whichever thread came first
-    assert sorted(r.header.id for r in replies) == [0, 1, 2]
+    # each name once; asking again is over that name's limit. Which copy of a name gets the
+    # answer depends on which thread gets there first, so check names, not ids.
+    assert sorted(r.questions[0].name for r in replies) == sorted(set(names))
     assert all(r.answers and not r.header.tc for r in replies)
 
 
