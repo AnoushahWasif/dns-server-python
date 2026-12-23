@@ -29,6 +29,7 @@ select = ["E", "F", "I", "B", "UP", "SIM", "S"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S311"]  # seeded random packets for fuzzing, not secrets
+"notebooks/**" = ["S101", "S311", "E402"]  # seeded splits; asserts check the export; imports after sys.path
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
