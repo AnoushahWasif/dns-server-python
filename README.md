@@ -277,7 +277,7 @@ crossed which limit:
 > 601 different names of 52+ characters under tunnel.example in 10 minutes (limit 20). Data
 > hidden in names looks like this.
 
-On generated traffic (`python -m scripts.tunnel_check`, 6 seconds):
+On generated traffic (`python -m scripts.tunnel_check`, a few seconds):
 
 | Generated stream | Caught |
 |---|---|
@@ -287,7 +287,7 @@ On generated traffic (`python -m scripts.tunnel_check`, 6 seconds):
 | Slow leak, 30 hex characters in an A lookup every 10 or 30 s | over the day |
 | Slow leak, one a minute | **missed** (1,424 names, under the day limit of 2,000) |
 | Beacon asking for TXT orders every 1 or 5 minutes | over the day |
-| A normal day: 8 devices, 48,436 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged |
+| A normal day: 8 devices, 48,362 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged |
 
 The tunnels are written from how each tool encodes data; no tool was run. The normal day is
 built from patterns real services use, so "nothing flagged" says the limits aren't silly,
