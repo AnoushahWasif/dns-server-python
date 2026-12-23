@@ -137,3 +137,11 @@ def test_a_model_round_trips_through_a_file(tmp_path):
 def test_not_an_object_is_refused():
     with pytest.raises(ModelError, match="not a JSON object"):
         parse([1, 2, 3])
+
+
+def test_the_shipped_model_loads_and_tells_a_dga_name_from_a_word():
+    model = load()
+    assert model.trained["false_alarm_budget"] == 0.001
+    assert model.flags("xjw3kq9vbn2p.com")
+    assert not model.flags("weather.com")
+    assert not model.flags("wikipedia.org")
