@@ -155,3 +155,13 @@ cython_debug/
 # Tooling
 .venv/
 .ruff_cache/
+
+# downloaded and generated data, rebuilt by the notebook
+notebooks/data/
+
+# what a local run of the server creates
+feeds/
+*.db
+*.db-wal
+*.db-shm
+*.key
