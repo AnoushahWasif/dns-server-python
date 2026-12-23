@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phases 1 to 3 (blocking, query log, feeds) are built, 4 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 to 4 (blocking, query log, feeds, the DGA model) are built, 5 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -135,7 +135,9 @@ readable by its owner only.
 **S7. Detection runs every minute on new log rows, never on the answer path.** Two kinds:
 - **DGA, per name:** a small model on character features of the registered name (length, entropy,
   vowel and digit ratios, character bigram likelihood under normal names). Logistic regression or a
-  small gradient-boosted model, whichever does better in the notebook.
+  small gradient-boosted model, whichever does better in the notebook. Built in phase 4: the trees
+  won (45.9% against 33.3% at the same false-alarm budget), 150 trees of depth 5, scored in pure
+  Python. Internationalised `xn--` names aren't scored.
 - **Tunnelling, per client and registered domain over a window:** many distinct subdomains, long
   labels, high entropy in the labels, many TXT or NULL queries. Rules with thresholds tuned on data,
   each flag saying which rule fired and the numbers.
@@ -146,9 +148,22 @@ dated copy in the repo with a script to update it, so detection doesn't fetch an
 **S8. The model is stored as JSON weights, never as a pickle.** A pickle runs code when it's loaded,
 so a swapped model file would be code execution. The weights, the feature list and the training data
 version go in one JSON file, checked on load (unknown feature, wrong length, wrong version: refuse to
-start detection, keep serving DNS).
+start detection, keep serving DNS). With trees, the file holds each tree's nodes as lists, and the
+check also refuses a node whose children don't come after it, so a crafted file can't make scoring
+loop; trees and nodes are capped.
 
-**S9. Training data is public and named, and the numbers are reported per malware family.** Benign
+**S9. Training data is public and named, and the numbers are reported per malware family.**
+
+Changed when built in phase 4: benign names are the Majestic Million top 100,000 (CC BY 3.0), since
+Tranco includes CC BY-NC data. DGA names are the example lists in baderj/domain_generation_algorithms
+(GPL-2.0 repo, data only, nothing committed), 41 families with at least 50 names. UMUDGA was the
+first pick but its families can't be fetched by name. Running each family's generator for even
+sizes means running ~70 downloaded programs and waits for an explicit yes. Results, unseen families,
+0.1% false alarms: 45.9% of DGA names caught; 7 families not at all, 5 of them made of words or
+pronounceable syllables; 0.49% false alarms on less popular names. So DGA flags are for review,
+never for blocking.
+
+The plan as first written: benign
 names: Tranco's top domains (free, citable, dated list; but see S4: it includes CC BY-NC data, so
 phase 4 checks whether a research notebook may use it, or picks another benign source). DGA names: a public research dataset with a
 licence that allows this use, picked in phase 4 after checking its licence. The split is by family, so
@@ -198,7 +213,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 1 | Policy hook, allowlist and a local blocklist file, EDE on blocks | Done: 72 new tests, about 7% fewer queries a second for zone answers |
 | 2 | Query log: queue, batched SQLite writer, retention, hashing | Done: drops counted without waiting (tested); median latency the same with no log, a log, and a stuck log |
 | 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
-| 4 | DGA model in a notebook, JSON weights, per-family results | Precision and recall on unseen families written down, weak spots named |
+| 4 | DGA model in a notebook, JSON weights, per-family results | Done: 45.9% caught on unseen families at 0.1% false alarms, per family in the notebook; word-based families named as the weak spot |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
 | 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (today it buckets a home network's devices together) |
 | 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
