@@ -26,9 +26,10 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Blocklists and an allowlist, with the reason in an Extended DNS Error; CNAME targets checked too | done |
 | Query log in SQLite: never slows an answer, 30-day retention, optional hashed clients | done |
 | Threat feeds: checked before use, last good copy kept, refreshed in the background | done |
-| A model that spots malware-generated (DGA) domain names, scored in pure Python | done, not wired in yet |
-| Rules that spot DNS tunnels (data hidden in names), checked on generated traffic | done, not wired in yet |
-| Detection over the query log, admin page ([plan](docs/SENSOR.md)) | next |
+| A model that spots malware-generated (DGA) domain names, scored in pure Python | done |
+| Rules that spot DNS tunnels (data hidden in names), checked on generated traffic | done |
+| `--detect`: both run over the query log every minute, findings flagged with reasons | done |
+| Admin page, config file, Docker ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -38,7 +39,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 560 tests
+uv run pytest                                                 # 578 tests
 ```
 
 ```
@@ -266,6 +267,34 @@ dated copy of the [Public Suffix List](https://publicsuffix.org/) (MPL-2.0),
 updated with `python -m scripts.update_psl`. To retrain: `uv sync --group notebook`, then run
 the notebook (about 7 minutes here).
 
+### Detection
+
+`--detect` (with `--query-log`) runs a detector beside the server: every minute over the last
+10 minutes of the log, and every hour over the last day. It never touches the answer path,
+and a run that fails is logged and the next one goes ahead. What it finds goes into the log's
+`flags` table and the server's output, once per finding:
+
+```
+$ uv run python -m app.main --zone examples/example.test.zone --query-log q.db --detect
+... detection on: tunnelling rules and the DGA model, every minute
+  (40 TXT lookups of 60-hex names under example.test, then a minute later:)
+... flag: 127.0.0.1: 40 different names of 52+ characters under example.test in 10 minutes (limit 20). Data hidden in names looks like this.
+... flag: 127.0.0.1: 40 different names under example.test asked for TXT records in 10 minutes (limit 30). These carry data back.
+$ sqlite3 q.db "SELECT client, domain, rule, times FROM flags"
+127.0.0.1|example.test|long_names/10m|1
+127.0.0.1|example.test|data_records/10m|1
+```
+
+From the DGA model it raises two kinds of flag:
+- **A burst:** one device asking for 3 or more made-up looking names that don't exist within
+  10 minutes. Malware hunting for the one name its owner registered does exactly this.
+- **A single made-up looking name that exists**, marked as worth a look: the model's false
+  alarms (short or run-together real names) land here, since real sites resolve.
+
+Blocked lookups, local names (`.local`, `.lan`, `home.arpa`) and reverse lookups aren't scored.
+If the model file doesn't pass its checks, DGA detection is off with a warning and the
+tunnelling rules still run.
+
 ### Tunnelling rules
 
 A tunnel hides data in query names, so it shows up as many different names under one domain,
@@ -339,11 +368,14 @@ tests/
   seconds here). After that, the stored copy covers restarts.
 - abuse.ch's own URLhaus exports need a free Auth-Key since October 2026, so the CC0 copy from
   malware-filter is used; it's about 12 hours behind.
-- Feeds lag behind new domains by hours to days. That's what detection (next phases) is for.
+- Feeds lag behind new domains by hours to days. That's what detection is for.
 - A tunnel slower than about one query every 45 seconds, or spread over several domains,
   stays under the limits. So does one that uses a domain on the never-flag list.
-- The DGA model and tunnelling rules aren't run on live queries yet (phase 5). Its training data is uneven: 60 to
-  1,000 names a family from one generator each, and 24 families had too few names to use.
+- The DGA model's training data is uneven: 60 to 1,000 names a family from one generator
+  each, and 24 families had too few names to use. A single DGA name that resolves is flagged
+  with low confidence; how many of those a real network sees a day is for the pilot.
+- Flags have no reader yet besides `sqlite3` and the server's output, until the admin page.
+- Detection needs the query log, so `--detect` keeps a log of every lookup (30 days by default).
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.
 - On a home network the rate limiter puts all devices behind one /24 into the same buckets,

@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phases 1 to 4 (blocking, query log, feeds, the DGA model) are built, 5 to 7 to come. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 to 5 (blocking, query log, feeds, the DGA model, detection) are built, 6 and 7 to come. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -146,7 +146,10 @@ readable by its owner only.
   generated data, hex tunnels came out at 4.0 bits a character, below googlevideo's server names
   on a normal day (4.3); only base32 iodine stood out (5.0). No public labelled home traffic was usable, so the
   limits were checked on generated tunnels and a generated normal day, and a never-flag list skips
-  services that ask over DNS by design (antivirus, mail blocklists).
+  services that ask over DNS by design (antivirus, mail blocklists). The DGA model gives two flags: a burst (3+ made-up
+  looking names that don't exist, one device, 10 minutes) and a single made-up looking name that
+  resolves, marked low confidence. Flags go to the `flags` table (schema 2, one row per kind, rule,
+  device and domain) and once to the server log.
 
 The registered domain (`example.co.uk`, not `co.uk`) comes from the Public Suffix List, stored as a
 dated copy in the repo with a script to update it, so detection doesn't fetch anything while running.
@@ -220,7 +223,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 2 | Query log: queue, batched SQLite writer, retention, hashing | Done: drops counted without waiting (tested); median latency the same with no log, a log, and a stuck log |
 | 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Done: 45.9% caught on unseen families at 0.1% false alarms, per family in the notebook; word-based families named as the weak spot |
-| 5 | Detector: DGA scores and tunnelling rules over the log | Tunnelling caught on a generated `iodine`-style query stream; no flags on a day of normal traffic |
+| 5 | Detector: DGA scores and tunnelling rules over the log | Done: generated iodine-, dnscat2- and dns2tcp-style streams caught in the first minute, a generated normal day flags nothing; a real day is the pilot's job |
 | 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (today it buckets a home network's devices together) |
 | 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
 
