@@ -1,0 +1,17 @@
+# Domains the tunnelling rules skip: services that answer questions over DNS by design, so
+# many long, encoded names under them are normal. Each name covers everything under it.
+# Only add a service whose documentation says it works this way.
+
+# security products asking about files and URLs
+sophosxl.net         # Sophos live lookups
+mcafee.com           # McAfee GTI file reputation (avqs/avts subdomains)
+e5.sk                # ESET LiveGrid
+cymru.com            # Team Cymru malware hash registry
+
+# mail blocklists (a mail server on the network asks these for every message)
+spamhaus.org
+spamcop.net
+surbl.org
+uribl.com
+barracudacentral.org
+sorbs.net
