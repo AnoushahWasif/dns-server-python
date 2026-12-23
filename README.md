@@ -26,7 +26,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | Blocklists and an allowlist, with the reason in an Extended DNS Error; CNAME targets checked too | done |
 | Query log in SQLite: never slows an answer, 30-day retention, optional hashed clients | done |
 | Threat feeds: checked before use, last good copy kept, refreshed in the background | done |
-| DGA and tunnelling detection, admin page ([plan](docs/SENSOR.md)) | next |
+| A model that spots malware-generated (DGA) domain names, scored in pure Python | done, not wired in yet |
+| Detection over the query log, admin page ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -36,7 +37,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 458 tests
+uv run pytest                                                 # 528 tests
 ```
 
 ```
@@ -230,6 +231,36 @@ $ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM querie
 
 `python -m scripts.bench_querylog` measures it.
 
+### DGA model
+
+Some malware makes up a fresh list of domains every day (a domain generation algorithm, DGA) and
+its owner registers one, so no blocklist has the name yet. [notebooks/dga.ipynb](notebooks/dga.ipynb)
+trains a model on how names look: length, entropy, digits, vowels, runs, and how likely each letter
+pair is in normal names. It is tested only on malware families it never saw in training, with the
+threshold set so 1 in 1,000 normal names is flagged.
+
+| | Caught (unseen families) | False alarms, top 100k names | False alarms, ranks 500k to 1M |
+|---|---|---|---|
+| Gradient-boosted trees (ships) | 45.9% | 0.1% (set) | 0.49% |
+| Logistic regression | 33.3% | 0.1% (set) | not measured |
+
+- Per family it's mostly all or nothing: 11 of 41 families are caught 90% or more, 7 not at all.
+  Five of those seven build names from words or pronounceable syllables (suppobox, nymaim2,
+  banjori, pitou, ngioweb), which character statistics can't separate from real names.
+- So a DGA score is a flag for someone to look at, never a block.
+- The model ships as JSON (150 small trees), never as a pickle, and is checked on load: a bad
+  file turns detection off instead of running anything. The server's scores match scikit-learn's
+  to within 1e-15. Scoring needs no numpy.
+- Internationalised names (`xn--...`) aren't scored: as letters they look random.
+
+Data: normal names from the [Majestic Million](https://majestic.com/reports/majestic-million)
+(CC BY 3.0), DGA names from the example lists in
+[baderj/domain_generation_algorithms](https://github.com/baderj/domain_generation_algorithms)
+(only the lists are read; nothing from it is committed or run). Registered domains come from a
+dated copy of the [Public Suffix List](https://publicsuffix.org/) (MPL-2.0),
+updated with `python -m scripts.update_psl`. To retrain: `uv sync --group notebook`, then run
+the notebook (about 7 minutes here).
+
 ## Structure
 
 ```
@@ -244,14 +275,16 @@ app/querylog.py   the query log: bounded queue, SQLite writer, retention, hashin
 app/feeds.py      download, check and store threat feeds
 app/updater.py    refreshes feeds and reloads edited lists in the background
 app/never_block.txt  names no feed may block
+app/detect/       public suffixes, DGA features and the model loader; dga_model.json
 app/query.py      the dig-like client
 app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
 examples/         an example zone, block and allow lists
-scripts/          benchmarks for the policy and the query log
+scripts/          benchmarks, and the public suffix list updater
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
+notebooks/        training and testing the DGA model
 tests/
 ```
 
@@ -271,6 +304,8 @@ tests/
 - abuse.ch's own URLhaus exports need a free Auth-Key since October 2026, so the CC0 copy from
   malware-filter is used; it's about 12 hours behind.
 - Feeds lag behind new domains by hours to days. That's what detection (next phases) is for.
+- The DGA model isn't run on live queries yet (phase 5). Its training data is uneven: 60 to
+  1,000 names a family from one generator each, and 24 families had too few names to use.
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.
 - On a home network the rate limiter puts all devices behind one /24 into the same buckets,
