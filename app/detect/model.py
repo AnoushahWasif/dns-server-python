@@ -8,7 +8,7 @@ up: every child node comes after its parent, and sizes are capped.
 
 import json
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from app.detect.features import ALPHABET, END, FEATURES, START, features, made_up_part
@@ -50,6 +50,10 @@ class Model:
     bigrams: dict[str, float]
     threshold: float  # a score at or above this is flagged
     trained: dict  # where the data came from, for the record
+    floor: float = field(init=False)  # the least likely bigram, for pairs outside the table
+
+    def __post_init__(self):
+        object.__setattr__(self, "floor", min(self.bigrams.values()))
 
     def score(self, name: str) -> float | None:
         """The chance (0 to 1) that the name was made by a DGA, or None if there's nothing
@@ -58,7 +62,7 @@ class Model:
         part = made_up_part(name)
         if not part or part.startswith("xn--"):
             return None
-        x = features(part, self.bigrams)
+        x = features(part, self.bigrams, self.floor)
         z = self.start + self.rate * sum(tree.predict(x) for tree in self.trees)
         return 1 / (1 + math.exp(-max(-60.0, min(60.0, z))))
 

@@ -91,3 +91,10 @@ def test_characters_outside_the_alphabet_count_as_the_least_likely_pair():
 def test_every_feature_is_a_finite_number():
     for label in ["a", "-", "0", "xn--55qx5d", "a" * 63]:
         assert all(math.isfinite(v) for v in features(label, TABLE))
+
+
+def test_passing_the_floor_gives_the_same_features():
+    table = bigram_table(["google", "weather", "wikipedia"])
+    floor = min(table.values())
+    for label in ["xjw3kq9vbn2p", "weather", "under_score", "a"]:
+        assert features(label, table, floor) == features(label, table)

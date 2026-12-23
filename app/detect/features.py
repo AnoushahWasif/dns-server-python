@@ -27,6 +27,8 @@ START, END = "^", "$"  # around each label in the bigram table
 VOWELS = frozenset("aeiou")
 LETTERS = frozenset("abcdefghijklmnopqrstuvwxyz")
 HEX = frozenset("0123456789abcdef")
+CONSONANTS = LETTERS - VOWELS
+DIGITS = frozenset("0123456789")
 
 
 def made_up_part(name: str) -> str | None:
@@ -65,16 +67,18 @@ def bigram_table(labels: Iterable[str]) -> dict[str, float]:
     return table
 
 
-def bigram_score(label: str, table: dict[str, float]) -> float:
+def bigram_score(label: str, table: dict[str, float], floor: float | None = None) -> float:
     """Mean log10 chance of the label's transitions. A pair the table doesn't have (a
-    character outside the alphabet) counts as the least likely pair it does have."""
-    floor = min(table.values())
+    character outside the alphabet) counts as the least likely pair it does have; pass that
+    as `floor` when scoring many labels, so it isn't looked up each time."""
+    if floor is None:
+        floor = min(table.values())
     padded = START + label + END
     steps = [table.get(padded[i : i + 2], floor) for i in range(len(padded) - 1)]
     return sum(steps) / len(steps)
 
 
-def features(label: str, table: dict[str, float]) -> list[float]:
+def features(label: str, table: dict[str, float], floor: float | None = None) -> list[float]:
     """The values in FEATURES order."""
     if not label:
         raise ValueError("an empty label has no features")
@@ -85,10 +89,10 @@ def features(label: str, table: dict[str, float]) -> list[float]:
         entropy(label),
         sum(ch.isdigit() for ch in label) / n,
         sum(ch in VOWELS for ch in letters) / len(letters) if letters else 0.0,
-        float(longest_run(label, LETTERS - VOWELS)),
-        float(longest_run(label, frozenset("0123456789"))),
+        float(longest_run(label, CONSONANTS)),
+        float(longest_run(label, DIGITS)),
         float(label.count("-")),
         len(set(label)) / n,
         1.0 if set(label) <= HEX else 0.0,
-        bigram_score(label, table),
+        bigram_score(label, table, floor),
     ]
