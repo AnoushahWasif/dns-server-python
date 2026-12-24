@@ -252,7 +252,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         token = self.app.gate.sign_in(password)
         if token is None:
-            log.warning("admin: wrong password from %s", self.client_address[0])
+            log.warning("admin: failed sign-in from %s", self.client_address[0])
             self.login_page("Wrong password.", HTTPStatus.UNAUTHORIZED)
             return
         log.info("admin: signed in from %s", self.client_address[0])
