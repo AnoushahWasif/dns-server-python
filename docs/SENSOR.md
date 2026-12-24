@@ -197,7 +197,11 @@ is for.
 
 **S12. One TOML config file, checked at start.** `tomllib` is in the standard library. An unknown key, a
 bad network, a missing feed URL or an unreadable model file stops the start with a message saying which
-line. CLI flags stay for quick runs; the file wins when both are given.
+line. CLI flags stay for quick runs; the file wins when both are given. Changed when built in phase 6: the
+same setting in both places is refused instead, so there's never a doubt which one is in force.
+Keys are the flag names (`query_log`), turned into flags and checked by the same argparse code, so
+the file can't drift from the flags. A bad model file still only turns DGA detection off (S8)
+rather than stopping the start, since DNS shouldn't depend on it.
 
 ## Threat model (STRIDE), for the new parts
 
