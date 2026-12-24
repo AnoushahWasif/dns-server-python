@@ -29,7 +29,9 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | A model that spots malware-generated (DGA) domain names, scored in pure Python | done |
 | Rules that spot DNS tunnels (data hidden in names), checked on generated traffic | done |
 | `--detect`: both run over the query log every minute, findings flagged with reasons | done |
-| Admin page, config file, Docker ([plan](docs/SENSOR.md)) | next |
+| A config file (`--config`), and no rate limiting for the home network's own devices | done |
+| Admin page: flags, blocks, search, CSV export, "allow this domain" | done |
+| Docker image, health check ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -39,7 +41,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 610 tests
+uv run pytest                                                 # 680 tests
 ```
 
 ```
@@ -314,6 +316,38 @@ Blocked lookups, local names (`.local`, `.lan`, `home.arpa`) and reverse lookups
 If the model file doesn't pass its checks, DGA detection is off with a warning and the
 tunnelling rules still run.
 
+### Admin page
+
+A separate process, on loopback by default, reading the query log read-only:
+
+```sh
+uv run python -m app.admin --set-password          # once; stored as a scrypt hash
+uv run python -m app.admin --db queries.db --allowlist my-allowlist.txt
+# then open http://127.0.0.1:8053/
+```
+
+It shows the last week's flags with their reasons, the last day's blocks, a search over 30
+days, and CSV exports. Each block has an **Allow** button. It adds the domain to the
+allowlist file the DNS server was started with, which the server reloads within 10 seconds,
+and appends who, from where and when to `admin-audit.jsonl`.
+
+What protects it:
+- **Password:** one account, with the password stored as a scrypt hash (0.4 s a try on this
+  laptop). Five wrong tries lock sign-in for 15 minutes, and while it's locked passwords
+  aren't even checked.
+- **Sessions:** kept on the server. The cookie is HttpOnly and SameSite=Strict, and Secure
+  with `--secure-cookie` behind HTTPS.
+- **Forms:** every POST needs the session's CSRF token.
+- **DNS rebinding:** the Host header must name this server, so a web page that points its own
+  name at 127.0.0.1 gets a 400.
+- **What the browser may do:** a CSP of `default-src 'none'`, no framing, every value
+  HTML-escaped. A domain called `<script>...` shows up as text.
+- **Exports:** CSV cells that start like a formula (`= + - @`) get a leading apostrophe.
+- **Allow:** refuses public suffixes (`com`, `co.uk`). It writes the allowlist by temp file
+  and rename, so the DNS server never reads half a file.
+- **The log:** opened with `mode=ro`, so a bug in the admin page can't change it. Request
+  logs leave out query strings, since a search term is someone's browsing.
+
 ### Tunnelling rules
 
 A tunnel hides data in query names, so it shows up as many different names under one domain,
@@ -353,6 +387,7 @@ app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/config.py     the TOML config file, turned into checked flags
+app/admin/        the admin page: sign-in, read-only data, allow, web
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/policy.py     block and allow lists
@@ -394,7 +429,9 @@ tests/
 - The DGA model's training data is uneven: 60 to 1,000 names a family from one generator
   each, and 24 families had too few names to use. A single DGA name that resolves is flagged
   with low confidence; how many of those a real network sees a day is for the pilot.
-- Flags have no reader yet besides `sqlite3` and the server's output, until the admin page.
+- The admin page is plain HTTP. Off loopback, put HTTPS in front (and use `--secure-cookie`),
+  or the password crosses the network in the clear. It warns when started on another address.
+- One admin account. Anyone who can reach the sign-in page can lock it for 15 minutes.
 - Detection needs the query log, so `--detect` keeps a log of every lookup (30 days by default).
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.

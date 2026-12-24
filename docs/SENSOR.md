@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phases 1 to 5 (blocking, query log, feeds, the DGA model, detection) are built, 6 and 7 to come. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 to 5 (blocking, query log, feeds, the DGA model, detection) are built; phase 6 has the config file and admin page, with Docker to come; then the pilot. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -188,6 +188,12 @@ It shows recent blocks and flags with reasons, a search, CSV export, and an "all
 - CSV export neutralises cells that start with `=`, `+`, `-` or `@`, so a crafted domain name can't
   become a formula in a spreadsheet.
 - It opens SQLite with `mode=ro`, so a bug in it can't change the log.
+
+Built in phase 6 on the standard library alone (http.server, hashlib.scrypt), like the server,
+with three additions to the plan: the Host header must name the admin server (DNS rebinding), a
+CSP of `default-src 'none'` with styles from its own file, and messages after an action kept on
+the server rather than in the URL, so a link can't make the page show someone else's text.
+Allowing a public suffix (`com`) is refused.
 
 **S11. Known gaps, written down rather than hidden.** Browsers with DNS-over-HTTPS turned on skip any
 local resolver (the README will say how to turn it off, and the network's DHCP should hand out this
