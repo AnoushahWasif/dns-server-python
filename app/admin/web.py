@@ -18,7 +18,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from app.admin.auth import Gate
-from app.admin.data import AllowError, Store, allow, check_allowable, to_csv
+from app.admin.data import AllowError, Store, allow, check_allowable, record, to_csv
+from app.verdicts import CHOICES, CLEAR, FALSE_ALARM, KEY_FIELDS, REAL, VerdictError, key_of
+from app.verdicts import load as load_verdicts
+from app.verdicts import save as save_verdict
 
 log = logging.getLogger("dns")
 
@@ -46,7 +49,8 @@ nav { display: flex; gap: 1rem; align-items: center; }
 nav form { margin-left: auto; }
 input[type=text], input[type=password] { padding: .3rem; width: 16rem; }
 button { padding: .3rem .7rem; }
-td form { margin: 0; }
+td form { margin: 0; display: inline; }
+.real { color: #a1260d; font-weight: 600; } .false_alarm { color: #555; }
 """.strip()
 
 
@@ -58,6 +62,7 @@ class App:
     audit: Path
     hosts: frozenset[str]  # what the Host header may say
     secure_cookie: bool = False
+    verdicts: Path | None = None  # where Real / False alarm go; None hides the buttons
     # a message for the next page a session sees, kept here rather than in the URL, so a
     # link can't make the admin page show someone else's text
     notes: dict[str, str] = field(default_factory=dict)
@@ -224,6 +229,8 @@ class Handler(BaseHTTPRequestHandler):
             self.redirect("/login", [("Set-Cookie", self.cookie("", 0))])
         elif path == "/allow":
             self.allow(fields.get("domain", ""))
+        elif path == "/verdict":
+            self.verdict(fields)
         else:
             self.send(HTTPStatus.NOT_FOUND, page("Not found", "<p>No such page.</p>"))
 
@@ -273,9 +280,29 @@ class Handler(BaseHTTPRequestHandler):
 
         return button
 
+    def verdict_buttons(self, csrf: str, verdicts: dict):
+        if self.app.verdicts is None:
+            return None
+
+        def buttons(row: dict) -> str:
+            current = verdicts.get(key_of(row))
+            hidden = f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(
+                f'<input type="hidden" name="{f}" value="{e(row.get(f))}">' for f in KEY_FIELDS
+            )
+            shown = f'<span class="{current}">{e(LABELS[current])}</span> ' if current else ""
+            choices = [CLEAR] if current else [REAL, FALSE_ALARM]
+            return shown + "".join(
+                f'<form method="post" action="/verdict">{hidden}'
+                f'<button name="verdict" value="{choice}">{e(BUTTONS[choice])}</button></form>'
+                for choice in choices
+            )
+
+        return buttons
+
     def home(self, csrf: str, note: str) -> None:
         shown = f'<p class="note">{e(note)}</p>' if note else ""
         flags = self.app.store.flags()
+        verdicts = load_verdicts(self.app.verdicts)
         blocks = self.app.store.blocks()
         body = (
             shown
@@ -289,6 +316,7 @@ class Handler(BaseHTTPRequestHandler):
                     ("reason", "Why"),
                     ("times", "Seen in checks"),
                 ],
+                self.verdict_buttons(csrf, verdicts),
             )
             + '<p><a href="/export/flags.csv">Export 30 days as CSV</a></p>'
             + "<h2>Blocked, last 24 hours</h2>"
@@ -353,6 +381,39 @@ class Handler(BaseHTTPRequestHandler):
                 note = f"{name} was already allowed."
         self.app.notes[self.token() or ""] = note
         self.redirect("/")
+
+    def verdict(self, fields: dict[str, str]) -> None:
+        if self.app.verdicts is None:
+            self.send(HTTPStatus.NOT_FOUND, page("Not found", "<p>No verdicts file was given.</p>"))
+            return
+        key = tuple(fields.get(f, "") for f in KEY_FIELDS)
+        choice = fields.get("verdict", "")
+        if choice not in CHOICES or not self.app.store.has_flag(*key):
+            note = "That flag or choice wasn't recognised; nothing was recorded."
+        else:
+            try:
+                save_verdict(self.app.verdicts, key, choice, self.client_address[0])  # type: ignore[arg-type]
+            except VerdictError as error:
+                note = str(error)
+            else:
+                record(
+                    self.app.audit,
+                    {
+                        "time": time.time(),
+                        "who": "admin",
+                        "from": self.client_address[0],
+                        "verdict": choice,
+                        **dict(zip(KEY_FIELDS, key, strict=True)),
+                    },
+                )
+                note = f"{key[3]}: {NOTES[choice]}"
+        self.app.notes[self.token() or ""] = note
+        self.redirect("/")
+
+
+LABELS = {REAL: "Real", FALSE_ALARM: "False alarm"}
+BUTTONS = {REAL: "Real", FALSE_ALARM: "False alarm", CLEAR: "Undo"}
+NOTES = {REAL: "marked real.", FALSE_ALARM: "marked a false alarm.", CLEAR: "back to not reviewed."}
 
 
 def make_server(app: App, host: str, port: int) -> ThreadingHTTPServer:

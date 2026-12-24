@@ -13,6 +13,7 @@ from app.admin import auth
 from app.admin.data import Store
 from app.admin.web import App, make_server
 from app.querylog import Flag, QueryLog, save_flags
+from app.verdicts import load as load_verdicts
 
 PASSWORD = "correct horse battery"  # noqa: S105 - a test password
 HOSTILE = "<script>alert(1)</script>.example"
@@ -66,6 +67,7 @@ def server(tmp_path, log, record, request):
         tmp_path / "audit.jsonl",
         frozenset(),
         options.get("secure", False),
+        None if options.get("no_verdicts") else tmp_path / "verdicts.jsonl",
     )
     httpd = make_server(app, "127.0.0.1", 0)
     port = httpd.server_address[1]
@@ -276,3 +278,89 @@ def test_unknown_pages_and_head(server):
     assert client.request("GET", "/nope")[0].status == 404
     reply, text = client.request("HEAD", "/login")
     assert reply.status == 200 and text == ""
+
+
+FLAG = {
+    "kind": "tunnel",
+    "rule": "many_names/10m",
+    "client": "10.0.0.2",
+    "domain": "tunnel.example",
+}
+KEY = tuple(FLAG.values())
+
+
+def mark(http, verdict, changes=None):
+    form = {**FLAG, **(changes or {}), "verdict": verdict, "csrf": http.csrf()}
+    return http.request("POST", "/verdict", form)
+
+
+def test_a_flag_can_be_marked_real_and_undone(server, tmp_path):
+    client, _, app = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'value="real"' in text and 'value="false_alarm"' in text
+    reply, _ = mark(client, "real")
+    assert reply.status == 303
+    assert load_verdicts(app.verdicts) == {KEY: "real"}
+    _, text = client.request("GET", "/")
+    assert "tunnel.example: marked real." in text
+    assert '<span class="real">Real</span>' in text and 'value="clear"' in text
+    assert 'value="false_alarm"' not in text  # undo first, then choose again
+    mark(client, "clear")
+    assert load_verdicts(app.verdicts) == {}
+    _, text = client.request("GET", "/")
+    assert "back to not reviewed" in text and 'value="false_alarm"' in text
+
+
+def test_a_verdict_is_audited(server, tmp_path):
+    client, _, app = server
+    client.sign_in()
+    mark(client, "false_alarm")
+    entry = app.audit.read_text(encoding="utf-8")
+    assert '"verdict": "false_alarm"' in entry and '"domain": "tunnel.example"' in entry
+
+
+def test_a_verdict_needs_the_csrf_token(server):
+    client, _, app = server
+    client.sign_in()
+    reply, _ = client.request("POST", "/verdict", {**FLAG, "verdict": "real", "csrf": "guess"})
+    assert reply.status == 403
+    assert not app.verdicts.exists()
+
+
+@pytest.mark.parametrize(
+    ("verdict", "changes"),
+    [
+        ("real", {"domain": "not-flagged.example"}),
+        ("real", {"rule": "long_names/10m"}),
+        ("real", {"client": ""}),
+        ("yes", {}),
+        ("", {}),
+    ],
+)
+def test_only_real_flags_and_known_choices_are_recorded(server, verdict, changes):
+    client, _, app = server
+    client.sign_in()
+    mark(client, verdict, changes)
+    assert not app.verdicts.exists()
+    _, text = client.request("GET", "/")
+    assert "wasn&#x27;t recognised; nothing was recorded" in text
+
+
+def test_flag_values_are_escaped_in_the_buttons(server, log):
+    with sqlite3.connect(log) as db:
+        save_flags(db, [Flag("10.0.0.3", 'a"b<i>.example', "dga", "name", "odd", {})], time.time())
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'value="a&quot;b&lt;i&gt;.example"' in text and "<i>" not in text
+
+
+@pytest.mark.parametrize("server", [{"no_verdicts": True}], indirect=True)
+def test_without_a_verdicts_file_there_are_no_buttons(server):
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'action="/verdict"' not in text
+    reply, _ = mark(client, "real")
+    assert reply.status == 404
