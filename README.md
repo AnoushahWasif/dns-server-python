@@ -42,7 +42,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 703 tests
+uv run pytest                                                 # 716 tests
 ```
 
 ```
@@ -387,6 +387,18 @@ and it's now 52. Antivirus and mail-blocklist services that ask questions over D
 are skipped ([never_flag.txt](app/detect/never_flag.txt)); without that, one device's
 antivirus is flagged as a tunnel.
 
+### Pilot report
+
+```sh
+uv run python -m app.report --db queries.db --days 28 > pilot.md
+```
+
+It reads the log (read-only) and the verdicts file and writes markdown. You get a summary
+(lookups, devices, share blocked, flags split into real, false alarm and not reviewed, false
+alarms a day), then a table per UTC day, flags by rule, and blocks by list. A day with no
+lookups still gets a row, so a gap where the sensor was down shows up. The pilot's numbers in
+this README will come from this, not from counting by hand.
+
 ### Docker
 
 `docker-compose.yml` runs the sensor and the admin page from one image, with the config in
@@ -423,6 +435,8 @@ app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/config.py     the TOML config file, turned into checked flags
 app/admin/        the admin page: sign-in, read-only data, allow, web
+app/verdicts.py   real / false-alarm marks on flags
+app/report.py     the pilot report
 Dockerfile, docker-compose.yml   the image and the two services
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
