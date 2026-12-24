@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from pathlib import Path
 
+from app.config import ConfigError, flags_from, given
 from app.detect.detector import Detector
 from app.detect.model import ModelError
 from app.detect.model import load as load_model
@@ -330,7 +331,9 @@ def stop(signum: int, frame: object) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(prog="python -m app.main")
+    # no abbreviations: an option has one spelling, so a clash with the config file is clear
+    parser = argparse.ArgumentParser(prog="python -m app.main", allow_abbrev=False)
+    parser.add_argument("--config", type=Path, help="TOML file with any of the settings below")
     # Loopback by default: a DNS server open to the internet is an amplification tool.
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=2053)
@@ -413,7 +416,18 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="flag DGA names and DNS tunnels in the query log every minute (needs --query-log)",
     )
-    args = parser.parse_args(argv)
+    cli = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(cli)
+    if args.config:
+        try:
+            from_file = flags_from(args.config, parser)
+        except ConfigError as error:
+            parser.error(str(error))
+        clash = given(parser, cli) & given(parser, from_file)
+        if clash:
+            parser.error(f"set both in {args.config} and as a flag: {', '.join(sorted(clash))}")
+        parser.prog += f" (with {args.config})"  # errors from here on may be the file's
+        args = parser.parse_args(from_file + cli)
     if args.allowlist and not (args.blocklist or args.feed):
         parser.error("--allowlist only makes sense with --blocklist or --feed")
     if args.feed_every < 0.25:

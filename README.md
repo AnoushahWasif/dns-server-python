@@ -39,7 +39,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 590 tests
+uv run pytest                                                 # 610 tests
 ```
 
 ```
@@ -73,6 +73,19 @@ www.bbc.co.uk.                28800  IN  CNAME  www.bbc.co.uk.pri.bbc.co.uk.
 www.bbc.co.uk.pri.bbc.co.uk.  300    IN  CNAME  bbc.map.fastly.net.
 bbc.map.fastly.net.           60     IN  A      151.101.140.81
 ```
+
+For a long-running sensor, put the settings in a file
+([examples/sensor.toml](examples/sensor.toml)) and run `python -m app.main --config sensor.toml`.
+Keys are the flag names with underscores (`query_log` for `--query-log`), checked by the same
+code as the flags. A mistake stops the start and says where:
+
+```
+$ uv run python -m app.main --config sensor.toml
+python -m app.main: error: sensor.toml line 3, query-log: unknown setting; did you mean query_log?
+```
+
+Flags and the file can be mixed, but the same setting in both is refused rather than one
+silently winning.
 
 ## What a forged reply has to get past
 
@@ -339,6 +352,7 @@ app/message.py    the wire format: parse and build
 app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
+app/config.py     the TOML config file, turned into checked flags
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/policy.py     block and allow lists
