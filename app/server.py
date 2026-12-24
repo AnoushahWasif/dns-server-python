@@ -48,6 +48,34 @@ def allowed(client: str, networks: Networks) -> bool:
     return any(address in network for network in networks)
 
 
+# Addresses a normal router never lets in from the internet. Not ipaddress's is_private,
+# which also counts the documentation ranges (203.0.113.0/24 and friends).
+LAN = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "192.168.0.0/16",
+        "127.0.0.0/8",
+        "169.254.0.0/16",
+        "::1/128",
+        "fc00::/7",
+        "fe80::/10",
+    )
+)
+
+
+def own_device(client: str, networks: Networks) -> bool:
+    """A device on the owner's network: allowed, and on a LAN address. Rate limiting is for
+    spoofed floods from outside, and a router doesn't let a LAN source in from the internet;
+    an allowed public range (even 0.0.0.0/0) stays limited."""
+    try:
+        address = ipaddress.ip_address(client)
+    except ValueError:
+        return False
+    return allowed(client, LAN) and any(address in network for network in networks)
+
+
 def as_asked(question: Question, records: list[Record]) -> list[Record]:
     """Records for the name asked carry the client's spelling (a cached copy may have come
     from a query with different case, and 0x20-checking resolvers compare it)."""
