@@ -31,7 +31,8 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | `--detect`: both run over the query log every minute, findings flagged with reasons | done |
 | A config file (`--config`), and no rate limiting for the home network's own devices | done |
 | Admin page: flags, blocks, search, CSV export, "allow this domain" | done |
-| Docker image, health check ([plan](docs/SENSOR.md)) | next |
+| Docker image (non-root, read-only, health check), built and scanned in CI | done |
+| Home-network pilot ([plan](docs/SENSOR.md)) | next |
 
 ## Quick start
 
@@ -379,6 +380,33 @@ and it's now 52. Antivirus and mail-blocklist services that ask questions over D
 are skipped ([never_flag.txt](app/detect/never_flag.txt)); without that, one device's
 antivirus is flagged as a tunnel.
 
+### Docker
+
+`docker-compose.yml` runs the sensor and the admin page from one image, with the config in
+[examples/docker/sensor.toml](examples/docker/sensor.toml) (forwarding, both feeds, the log
+with hashed clients, detection):
+
+```sh
+mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
+docker compose run --rm admin --set-password --password-file /data/admin.json
+docker compose up -d
+```
+
+- The image is `python:3.14-slim`, pinned by digest, plus the `app/` folder. Nothing is
+  installed, and pip is removed: it vendors an old setuptools that Trivy flags, and the
+  server never needs it.
+- It runs as uid 10001, not root. Both services are read-only with every capability dropped,
+  and only `/data` is writable.
+- The health check opens a TCP connection to port 53 rather than sending a query, so it doesn't
+  add a row to the log every 30 seconds.
+- The admin page is published on the host's loopback only (`127.0.0.1:8053`).
+- CI builds the image and starts it read-only with no capabilities. It waits for the health
+  check, checks the uid, and asks a question over UDP and TCP. Then Trivy scans the image
+  (HIGH and CRITICAL fail the build) and the Dockerfile.
+
+I haven't run it on a machine of my own yet: the CI job is the only place it has been built.
+The pilot is where it runs for real.
+
 ## Structure
 
 ```
@@ -388,6 +416,7 @@ app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/config.py     the TOML config file, turned into checked flags
 app/admin/        the admin page: sign-in, read-only data, allow, web
+Dockerfile, docker-compose.yml   the image and the two services
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
 app/policy.py     block and allow lists
@@ -418,7 +447,6 @@ tests/
 - At most 500 TCP connections at once. On Windows the selector is `select()`, which takes
   at most 512 sockets; on Linux the cap could go much higher.
 - Zone files are a strict subset of the RFC 1035 format (no parentheses, `$INCLUDE`).
-- The query log has no reader yet: query it with `sqlite3` until the admin page (phase 6).
 - On the very first start, nothing from a feed is blocked until it has downloaded (2 to 11
   seconds here). After that, the stored copy covers restarts.
 - abuse.ch's own URLhaus exports need a free Auth-Key since October 2026, so the CC0 copy from
