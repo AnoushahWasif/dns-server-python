@@ -6,7 +6,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PYTHONPATH=/app
 
-RUN useradd --system --uid 10001 --no-create-home --home-dir /data sensor \
+# pip is never used at run time, and it vendors an old setuptools that the image scan flags,
+# so it goes, along with the copy ensurepip keeps.
+RUN python -m pip uninstall --yes --no-input pip \
+    && rm -rf /usr/local/lib/python3.14/ensurepip/_bundled \
+    && useradd --system --uid 10001 --no-create-home --home-dir /data sensor \
     && mkdir -p /data /config \
     && chown sensor /data
 
