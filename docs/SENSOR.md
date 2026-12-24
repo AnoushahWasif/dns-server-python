@@ -1,6 +1,6 @@
 # Sensor architecture
 
-Status: design agreed; phases 1 to 5 (blocking, query log, feeds, the DGA model, detection) are built; phase 6 has the config file and admin page, with Docker to come; then the pilot. Decisions are numbered S1, S2, ... so they don't clash
+Status: design agreed; phases 1 to 6 (blocking, query log, feeds, the DGA model, detection, then the config file, admin page and Docker image) are built; the pilot is next. Decisions are numbered S1, S2, ... so they don't clash
 with the server's decisions 1 to 32 in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Context
@@ -209,6 +209,13 @@ Keys are the flag names (`query_log`), turned into flags and checked by the same
 the file can't drift from the flags. A bad model file still only turns DGA detection off (S8)
 rather than stopping the start, since DNS shouldn't depend on it.
 
+**S13. One image, non-root, read-only, scanned in CI.** The image is the slim Python base pinned by
+digest plus `app/`, with pip removed (it vendors a setuptools with a HIGH CVE, and nothing installs at
+run time). The sensor and admin page are two services from the same image, both read-only with every
+capability dropped, writing only to `/data`. The health check is a TCP connect to port 53, since a DNS
+query would put a row in the browsing log every 30 seconds. CI builds it, runs it and asks it a
+question, then Trivy fails the build on HIGH or CRITICAL findings that have a fix.
+
 ## Threat model (STRIDE), for the new parts
 
 | Threat | Where | Response |
@@ -234,7 +241,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Done: 45.9% caught on unseen families at 0.1% false alarms, per family in the notebook; word-based families named as the weak spot |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Done: generated iodine-, dnscat2- and dns2tcp-style streams caught in the first minute, a generated normal day flags nothing; a real day is the pilot's job |
-| 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (done: allowed clients on LAN addresses skip the limiter) |
+| 6 | Admin app, config file, Docker, health and metrics | Done: sign-in, allow, export and lockout tested over real HTTP; the image is built, started read-only and scanned clean in CI; allowed clients on LAN addresses skip the limiter. No metrics endpoint: the pilot's counts come from the query log |
 | 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
 
 The LinkedIn post comes after phase 7, with the pilot's real numbers. A home network is small (a handful of devices), so the false-alarm rate it gives is a first reading, not a claim about offices.
