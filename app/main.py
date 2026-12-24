@@ -22,7 +22,15 @@ from app.policy import Block, Rules
 from app.querylog import Entry, LogError, QueryLog, load_key
 from app.ratelimit import Decision, RateLimiter, response_key
 from app.resolver import Resolver
-from app.server import LOOPBACK, TCP_LIMIT, Networks, Recursor, decide, truncated_reply
+from app.server import (
+    LOOPBACK,
+    TCP_LIMIT,
+    Networks,
+    Recursor,
+    decide,
+    own_device,
+    truncated_reply,
+)
 from app.tcp import TcpServer
 from app.updater import ListProblem, Sources, Updater
 from app.zone import Zone, ZoneError, load
@@ -158,6 +166,7 @@ def serve(
     limiter: RateLimiter | None = None,
     policy: Rules | None = None,
     querylog: QueryLog | None = None,
+    limit_allowed: bool = False,
 ) -> None:
     """UDP on the main thread and, with `tcp`, a TCP listener on the same port.
 
@@ -165,7 +174,8 @@ def serve(
     else. At most `workers * 4` queries wait at once; past that, packets are dropped rather
     than queued without limit (a flood should cost the flooder, not our memory). With a
     `limiter`, UDP replies are rate limited per client network and response; TCP isn't, since
-    it can't be spoofed and has its own connection cap. With a `querylog`, every reply sent
+    it can't be spoofed and has its own connection cap, and neither are the owner's own
+    devices (allowed and private) unless `limit_allowed`. With a `querylog`, every reply sent
     is logged after it's sent; rate-limited and dropped packets are only counted."""
     slots = threading.BoundedSemaphore(workers * 4)
     limited = Limited()
@@ -198,7 +208,7 @@ def serve(
                     log.info("%s dropped (not a query)", client[0])
                     return
                 # checked after the reply is built, since the limit is keyed on the reply
-                if limiter is not None:
+                if limiter is not None and (limit_allowed or not own_device(client[0], allow)):
                     decision = limiter.check(client[0], response_key(reply))
                     if decision is not Decision.SEND:
                         limited.count(decision)
@@ -344,6 +354,11 @@ def main(argv: list[str] | None = None) -> None:
         action="append",
         help="network allowed to use recursion (default: loopback only)",
     )
+    parser.add_argument(
+        "--limit-allowed",
+        action="store_true",
+        help="rate limit private addresses in --allow networks too (default: they aren't)",
+    )
     parser.add_argument("--workers", type=int, default=16)
     parser.add_argument(
         "--rate", type=float, default=20.0, help="UDP replies a second per client network (0: off)"
@@ -466,6 +481,7 @@ def main(argv: list[str] | None = None) -> None:
             allow,
             args.workers,
             limiter=limiter,
+            limit_allowed=args.limit_allowed,
             policy=updater.live if updater else None,
             querylog=querylog,
         )
