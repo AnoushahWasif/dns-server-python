@@ -39,7 +39,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 578 tests
+uv run pytest                                                 # 590 tests
 ```
 
 ```
@@ -99,6 +99,12 @@ made-up names don't get round it, since every NXDOMAIN from a zone shares one bu
 same 40/80/80. Asking for 4 real names 50 times each got 160 answers, which is the price of
 not limiting a busy network as hard as a flood; a wider cap of 100 replies a second per
 network still holds.
+
+The owner's own devices aren't limited: a client on an `--allow` network with a LAN address
+(10/8, 172.16/12, 192.168/16, loopback, link-local, IPv6 fc00::/7) skips the limiter, since a
+router doesn't let those sources in from the internet, and the limiter's /24 buckets would
+otherwise lump a whole household together. An allowed public range, even `0.0.0.0/0`, stays
+limited. `--limit-allowed` limits everyone.
 
 Each row has a test with a hostile fake server, on a small internet of fake root, TLD and
 zone servers running on 127.0.0.2 to 127.0.0.7.
@@ -378,8 +384,6 @@ tests/
 - Detection needs the query log, so `--detect` keeps a log of every lookup (30 days by default).
 - Blocks are checked on the name asked and on CNAME targets, not on the addresses in the
   answer, so a blocked host reached through a plain A record under another name gets through.
-- On a home network the rate limiter puts all devices behind one /24 into the same buckets,
-  and every block shares one NXDOMAIN bucket. Run with `--rate 0` on a LAN until that's fixed.
 - Loopback only by default. Don't expose it to the internet: an open DNS server can be used
   to amplify attacks on other people.
 

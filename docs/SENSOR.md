@@ -224,7 +224,7 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Done: 45.9% caught on unseen families at 0.1% false alarms, per family in the notebook; word-based families named as the weak spot |
 | 5 | Detector: DGA scores and tunnelling rules over the log | Done: generated iodine-, dnscat2- and dns2tcp-style streams caught in the first minute, a generated normal day flags nothing; a real day is the pilot's job |
-| 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (today it buckets a home network's devices together) |
+| 6 | Admin app, config file, Docker, health and metrics | Sign-in, allow, export and lockout tested; image scanned in CI; rate limiting off for the LAN's own networks by default (done: allowed clients on LAN addresses skip the limiter) |
 | 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
 
 The LinkedIn post comes after phase 7, with the pilot's real numbers. A home network is small (a handful of devices), so the false-alarm rate it gives is a first reading, not a claim about offices.
