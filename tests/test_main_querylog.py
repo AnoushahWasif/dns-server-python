@@ -14,8 +14,7 @@ from app.policy import Policy
 from app.querylog import QueryLog, hash_client
 from app.ratelimit import RateLimiter
 from app.server import handle
-from tests.fakes import udp_round_trip
-from tests.test_query import free_port
+from tests.fakes import free_port_for_udp_and_tcp, udp_round_trip
 from tests.test_server import ZONE, FlakySocket, RecordingSocket
 
 
@@ -170,7 +169,7 @@ def test_sigterm_ends_the_server_like_ctrl_c(started, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send")
 def test_a_real_server_stopped_with_sigterm_keeps_its_log_and_exits_cleanly(tmp_path):
-    path, port = tmp_path / "q.db", free_port()
+    path, port = tmp_path / "q.db", free_port_for_udp_and_tcp()
     zone = os.path.join(os.path.dirname(__file__), "..", "examples", "example.test.zone")
     command = [sys.executable, "-m", "app.main", "--zone", zone, "--port", str(port)]
     log_flag = ["--query-log", str(path)]
