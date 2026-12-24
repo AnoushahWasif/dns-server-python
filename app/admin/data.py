@@ -68,13 +68,21 @@ def safe_cell(value: object) -> str:
     return "'" + text if text.startswith(FORMULA) else text
 
 
+TIMES = ("time", "last", "first_seen", "last_seen")
+
+
 def to_csv(rows: Iterable[dict], columns: list[str]) -> str:
+    """Times as UTC dates a spreadsheet can read, not seconds since 1970."""
     out = io.StringIO()
     writer = csv.writer(out)
     writer.writerow(columns)
     for row in rows:
-        writer.writerow([safe_cell(row.get(c)) for c in columns])
+        writer.writerow([safe_cell(utc(row.get(c)) if c in TIMES else row.get(c)) for c in columns])
     return out.getvalue()
+
+
+def utc(seconds: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(seconds)) if seconds else ""
 
 
 def check_allowable(domain: str) -> str:

@@ -167,3 +167,12 @@ def test_a_crash_while_writing_leaves_the_old_file(files, monkeypatch):
         allow(allowlist, "example.org", audit, "127.0.0.1")
     assert allowlist.read_text(encoding="utf-8") == "# mine\nwikipedia.org\n"
     assert not audit.exists()  # nothing recorded for an allow that didn't happen
+
+
+def test_csv_times_are_utc_dates():
+    rows = [
+        {"last_seen": 1_800_000_000.5, "domain": "a.example"},
+        {"last_seen": None, "domain": "b"},
+    ]
+    parsed = list(csv.reader(io.StringIO(to_csv(rows, ["last_seen", "domain"]))))
+    assert parsed[1] == ["2027-01-15 08:00:00", "a.example"] and parsed[2] == ["", "b"]
