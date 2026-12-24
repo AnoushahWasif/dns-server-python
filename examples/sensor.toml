@@ -1,0 +1,17 @@
+# A home-network sensor: forwards to two public resolvers, blocks two threat feeds, logs
+# queries for detection. Every setting is a command-line flag with underscores for dashes.
+#   uv run python -m app.main --config examples/sensor.toml
+
+host = "0.0.0.0"              # every interface; give the LAN address to be stricter
+port = 53                     # needs root or CAP_NET_BIND_SERVICE on Linux
+allow = ["192.168.1.0/24"]    # who may use it: your LAN
+forward = ["1.1.1.1", "9.9.9.9"]
+
+feed = ["urlhaus-filter", "cert-pl"]
+feed_dir = "feeds"
+allowlist = ["examples/allowlist.txt"]
+
+query_log = "queries.db"
+retention_days = 30
+hash_clients = true
+detect = true
