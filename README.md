@@ -42,7 +42,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 680 tests
+uv run pytest                                                 # 703 tests
 ```
 
 ```
@@ -331,6 +331,12 @@ It shows the last week's flags with their reasons, the last day's blocks, a sear
 days, and CSV exports. Each block has an **Allow** button. It adds the domain to the
 allowlist file the DNS server was started with, which the server reloads within 10 seconds,
 and appends who, from where and when to `admin-audit.jsonl`.
+
+Each flag has **Real** and **False alarm** buttons (and **Undo**). The choice goes to
+`verdicts.jsonl` next to the log, one JSON line each with the last one winning, so the log
+itself stays read-only. A verdict names the flag by kind, rule, device and domain, so it still
+applies if the flag is purged and found again. The pilot's false-alarm numbers come from
+these.
 
 What protects it:
 - **Password:** one account, with the password stored as a scrypt hash (0.4 s a try on this
