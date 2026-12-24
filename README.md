@@ -336,7 +336,8 @@ Each flag has **Real** and **False alarm** buttons (and **Undo**). The choice go
 `verdicts.jsonl` next to the log, one JSON line each with the last one winning, so the log
 itself stays read-only. A verdict names the flag by kind, rule, device and domain, so it still
 applies if the flag is purged and found again. The pilot's false-alarm numbers come from
-these.
+these. Retention doesn't touch this file: it keeps the device (hashed, with
+`hash_clients`) and domain of each marked flag until you delete it.
 
 What protects it:
 - **Password:** one account, with the password stored as a scrypt hash (0.4 s a try on this
