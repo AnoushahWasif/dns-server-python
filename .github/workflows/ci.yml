@@ -50,3 +50,42 @@ jobs:
         env:
           # Required to scan pull requests; read-only under this workflow's permissions.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # The container: built, started the way docker-compose.yml runs it (read-only, no
+  # capabilities, not root), asked a question, then scanned. Fails on HIGH or CRITICAL
+  # problems that have a fix.
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: docker build -t sensor:ci .
+      - name: Smoke test
+        run: |
+          docker run -d --name sensor --read-only --cap-drop ALL \
+            --security-opt no-new-privileges:true --health-interval 2s --health-start-period 0s \
+            -p 5353:53/udp -p 5353:53/tcp \
+            sensor:ci --zone /app/examples/example.test.zone --host 0.0.0.0 --port 53
+          for i in $(seq 30); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' sensor)" = healthy ] && break
+            sleep 1
+          done
+          docker inspect -f '{{.State.Health.Status}}' sensor | grep -qx healthy
+          test "$(docker exec sensor id -u)" = 10001
+          uv run python -m app.query --port 5353 docs.example.test | tee answer.txt
+          grep -q "192.0.2.10" answer.txt
+          uv run python -m app.query --port 5353 --tcp docs.example.test | grep -q "192.0.2.10"
+          docker logs sensor
+      - name: Trivy
+        run: >-
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed --no-progress sensor:ci
+      - name: Trivy, Dockerfile settings
+        run: >-
+          docker run --rm -v "$PWD:/src" -w /src
+          aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          config --exit-code 1 --severity HIGH,CRITICAL /src/Dockerfile

@@ -1,0 +1,14 @@
+# The config for docker-compose.yml. Paths are inside the container: /data is the volume.
+host = "0.0.0.0"
+port = 53
+allow = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]   # narrow this to your LAN
+forward = ["1.1.1.1", "9.9.9.9"]
+
+feed = ["urlhaus-filter", "cert-pl"]
+feed_dir = "/data/feeds"
+allowlist = ["/data/allowlist.txt"]   # the admin page's Allow button writes here
+
+query_log = "/data/queries.db"
+retention_days = 30
+hash_clients = true
+detect = true

@@ -1,0 +1,5 @@
+# only app/ and examples/ go in the image
+*
+!app/
+!examples/
+**/__pycache__

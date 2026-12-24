@@ -1,0 +1,37 @@
+# The sensor and its admin page. Before the first start:
+#   mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
+#   docker compose run --rm admin --set-password --password-file /data/admin.json
+services:
+  sensor:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "53:53/udp"
+      - "53:53/tcp"
+    volumes:
+      - ./data:/data
+      - ./examples/docker/sensor.toml:/config/sensor.toml:ro
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  admin:
+    build: .
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.admin"]
+    # 0.0.0.0 inside the container so Docker can publish it; published on the host's
+    # loopback only, below
+    command: ["--db", "/data/queries.db", "--allowlist", "/data/allowlist.txt",
+              "--password-file", "/data/admin.json", "--host", "0.0.0.0"]
+    ports:
+      - "127.0.0.1:8053:8053"
+    volumes:
+      - ./data:/data   # read-write: SQLite needs its -shm file even to read a WAL database
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8053), 3).close()"]
+    depends_on: [sensor]
