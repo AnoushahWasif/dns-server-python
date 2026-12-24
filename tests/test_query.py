@@ -19,7 +19,7 @@ from app.message import (
 )
 from app.query import _in_callers_case, ask, main, mixed_case, random_port_socket, record_text, show
 from app.zone import load
-from tests.fakes import FakeUpstream, a
+from tests.fakes import FakeUpstream, a, free_port_for_udp_and_tcp
 
 ZONE = load(Path(__file__).parent.parent / "examples" / "example.test.zone")
 
@@ -32,7 +32,7 @@ def free_port() -> int:
 
 @pytest.fixture(scope="module")
 def server_port():
-    port = free_port()
+    port = free_port_for_udp_and_tcp()  # serve() binds both
     threading.Thread(target=serve, args=("127.0.0.1", port, ZONE), daemon=True).start()
     for _ in range(50):  # wait until it's answering
         try:

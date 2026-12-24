@@ -159,3 +159,20 @@ def udp_round_trip(packet: bytes, port: int, size: int = 512, wait: float = 10.0
             except (TimeoutError, ConnectionResetError):  # not listening yet
                 continue
     raise AssertionError("no reply")
+
+
+def free_port_for_udp_and_tcp() -> int:
+    """A port free for both: the UDP probe's port may be taken for TCP."""
+    for _ in range(20):
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp,
+        ):
+            udp.bind(("127.0.0.1", 0))
+            port = udp.getsockname()[1]
+            try:
+                tcp.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("no port free for both")
