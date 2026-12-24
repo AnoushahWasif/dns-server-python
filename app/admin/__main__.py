@@ -24,6 +24,9 @@ def main(argv: list[str] | None = None, ask=getpass.getpass) -> None:
     parser.add_argument("--allowlist", type=Path, help="the allowlist file the DNS server reads")
     parser.add_argument("--password-file", type=Path, default=Path("admin.json"))
     parser.add_argument("--audit", type=Path, help="who allowed what (default: next to --db)")
+    parser.add_argument(
+        "--verdicts", type=Path, help="real / false-alarm marks on flags (default: next to --db)"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8053)
     parser.add_argument(
@@ -70,6 +73,7 @@ def main(argv: list[str] | None = None, ask=getpass.getpass) -> None:
         args.audit or args.db.with_name("admin-audit.jsonl"),
         frozenset(hosts),
         args.secure_cookie,
+        args.verdicts or args.db.with_name("verdicts.jsonl"),
     )
     server = make_server(app, args.host, args.port)
     log.info(

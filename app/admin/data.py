@@ -43,6 +43,14 @@ class Store:
             (self.clock() - days * DAY, limit),
         )
 
+    def has_flag(self, kind: str, rule: str, client: str, domain: str) -> bool:
+        return bool(
+            self._rows(
+                "SELECT 1 FROM flags WHERE kind = ? AND rule = ? AND client = ? AND domain = ?",
+                (kind, rule, client, domain),
+            )
+        )
+
     def blocks(self, hours: int = 24, limit: int = 200) -> list[dict]:
         return self._rows(
             "SELECT name, blocked, COUNT(*) AS times, COUNT(DISTINCT client) AS clients,"
