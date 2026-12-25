@@ -129,7 +129,8 @@ unchanged, including when the writer is stuck and every row is dropped.
 files.** A DNS log is browsing history. Rows older than the retention period are deleted daily. With
 `hash_clients = true`, client addresses are stored as an HMAC under a key from the config, so the log
 can still group by device without holding the address. Hashed addresses can still be linked to each
-other; that is the point, and the limitation is written down. The database file is created
+other; that is the point, and the limitation is written down. With the log on, lookups aren't printed on
+the console: running the pilot's setup showed Docker's own log keeping every address and name in the clear. The database file is created
 readable by its owner only.
 
 **S7. Detection runs every minute on new log rows, never on the answer path.** Two kinds:
