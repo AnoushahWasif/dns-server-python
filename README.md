@@ -60,7 +60,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 756 tests
+uv run pytest                                                 # 757 tests
 ```
 
 ```
@@ -266,6 +266,10 @@ $ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM querie
 - The same file has a `flags` table for what detection finds: one row per kind, rule, device
   and domain, with the reason in words and the numbers as JSON. A log made by an older version
   gets the table added on start, rows kept.
+- **It's the only copy.** With `--query-log`, lookups aren't printed on the console, because
+  Docker and journald keep what's printed: unhashed, and past the retention period. Findings
+  are still printed, with the device as the log has it, and so is the address of a client
+  whose connection failed, without a name.
 - **`--hash-clients`** stores a keyed hash (HMAC-SHA256, 64 bits) of each address instead of the
   address. The key is made on first use and kept next to the database (`queries.key`), so a
   device keeps the same hash across restarts. Hashes can still be linked to each other; that's

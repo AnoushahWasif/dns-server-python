@@ -29,3 +29,8 @@ test "$code" = 303
 sleep 2 # the log is written in batches
 docker compose exec -T admin python -m app.report --db /data/queries.db --days 1 > report.md
 cat report.md && grep -q "1 devices" report.md
+docker compose logs --no-color > console.txt
+if grep -q "example\.com" console.txt; then
+  echo "a lookup was printed on the console" >&2
+  exit 1
+fi
