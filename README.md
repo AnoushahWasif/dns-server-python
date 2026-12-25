@@ -32,7 +32,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | A config file (`--config`), and no rate limiting for the home network's own devices | done |
 | Admin page: flags, blocks, search, CSV export, "allow this domain" | done |
 | Docker image (non-root, read-only, health check), built and scanned in CI | done |
-| Home-network pilot ([plan](docs/SENSOR.md)) | next |
+| Home-network pilot ([runbook](docs/PILOT.md)) | next |
 
 ## Quick start
 
@@ -461,6 +461,7 @@ examples/         an example zone, block and allow lists
 scripts/          benchmarks, the public suffix list updater, generated traffic
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
+docs/PILOT.md     how the home-network pilot is run
 notebooks/        training and testing the DGA model
 tests/
 ```
