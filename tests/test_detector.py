@@ -122,6 +122,22 @@ def test_a_made_up_name_that_exists_is_a_low_confidence_flag(path, model):
     assert "Worth a look" in flag.reason and flag.details["score"] >= model.threshold
 
 
+def test_a_made_up_name_under_a_private_suffix_that_exists_isnt_flagged(path, model):
+    # CloudFront picks its distribution names at random; one lookup each, like a page load
+    names = ["d7mkfjxxsidmm4.cloudfront.net", MADE_UP[0].replace(".com", ".github.io")]
+    assert all(model.flags(n) for n in names)  # the model alone would flag them
+    add(path, [(10, DEVICE, name, A, NOERROR, None) for name in names])
+    assert detector(path, model).tick() == []
+
+
+def test_a_burst_under_dynamic_dns_is_still_flagged(path, model):
+    # DGAs on no-ip style services ask for names that mostly don't exist
+    names = [n.split(".")[0] + ".ddns.net" for n in MADE_UP[:BURST]]
+    add(path, [(10, DEVICE, name, A, NXDOMAIN, None) for name in names])
+    [flag] = detector(path, model).tick()
+    assert flag.rule == "burst/10m" and sorted(flag.details["examples"]) == sorted(names)
+
+
 def test_blocked_local_and_reverse_names_arent_scored(path, model):
     add(path, [(10, DEVICE, n, A, NXDOMAIN, "on the threats list") for n in MADE_UP])
     add(path, [(10, DEVICE, "xjw3kq9vbn2p.local", A, NXDOMAIN, None)])
