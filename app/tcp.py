@@ -2,6 +2,7 @@
 
 import contextlib
 import logging
+import os
 import queue
 import selectors
 import socket
@@ -13,6 +14,22 @@ from concurrent.futures import ThreadPoolExecutor
 from app.message import FormatError
 
 log = logging.getLogger("dns")
+
+
+def listening_socket(address: tuple, backlog: int = 128, family=socket.AF_INET) -> socket.socket:
+    """A listener that can take its port back straight after a restart. Without SO_REUSEADDR,
+    Linux refuses the port for about a minute if a client was connected when the old server
+    stopped. Windows doesn't need it, and there it would let another program take the port."""
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    try:
+        if os.name != "nt":
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(address)
+        sock.listen(backlog)
+    except OSError:
+        sock.close()
+        raise
+    return sock
 
 
 def frame(message: bytes) -> bytes:
