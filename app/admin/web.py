@@ -17,9 +17,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from app.admin import chart
 from app.admin.auth import Gate
-from app.admin.data import AllowError, Store, allow, check_allowable, record, to_csv
-from app.verdicts import CHOICES, CLEAR, FALSE_ALARM, KEY_FIELDS, REAL, VerdictError, key_of
+from app.admin.data import TIMES, AllowError, Store, allow, check_allowable, record, to_csv
+from app.verdicts import CHOICES, CLEAR, FALSE_ALARM, REAL, VerdictError, key_of
 from app.verdicts import load as load_verdicts
 from app.verdicts import save as save_verdict
 
@@ -35,22 +36,50 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+QUIET = 3600  # seconds without a lookup before the page says something may be wrong
 STYLE = """
-body { font: 15px/1.4 system-ui, sans-serif; margin: 2rem auto; max-width: 70rem;
-       padding: 0 1rem; color: #1d1d1f; }
-h1 { font-size: 1.4rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
-table { border-collapse: collapse; width: 100%; font-size: 14px; }
-th, td { text-align: left; padding: .35rem .5rem; border-bottom: 1px solid #e3e3e6;
-         vertical-align: top; }
-th { color: #555; font-weight: 600; }
-.note { background: #eef4ff; padding: .5rem .75rem; border-radius: 4px; }
-.error { background: #fdecec; padding: .5rem .75rem; border-radius: 4px; }
-nav { display: flex; gap: 1rem; align-items: center; }
+:root { color-scheme: light dark; --page: #f7f7f5; --card: #fff; --ink: #191919;
+  --soft: #666; --line: #e7e7e7; --bar: #257de0; --warn: #fff4d6; --bad: #fdecec; }
+@media (prefers-color-scheme: dark) { :root { --page: #111; --card: #191919; --ink: #efefef;
+  --soft: #9c9c9c; --line: #303030; --bar: #338ced; --warn: #3a3013; --bad: #431f1f; } }
+* { box-sizing: border-box; }
+body { font: 15px/1.45 system-ui, sans-serif; margin: 0 auto; max-width: 72rem;
+  padding: 1rem 1rem 3rem; background: var(--page); color: var(--ink); }
+h1 { font-size: 1.4rem; margin: 1rem 0; } h2 { font-size: 1.05rem; margin: 0 0 .5rem; }
+a { color: inherit; } nav { display: flex; gap: 1rem; align-items: center; }
 nav form { margin-left: auto; }
-input[type=text], input[type=password] { padding: .3rem; width: 16rem; }
-button { padding: .3rem .7rem; }
-td form { margin: 0; display: inline; }
-.real { color: #a1260d; font-weight: 600; } .false_alarm { color: #555; }
+section, .tile, .note, .error, .warn { background: var(--card); border: 1px solid var(--line);
+  border-radius: 8px; padding: .9rem 1rem; margin: 0 0 1rem; }
+section { overflow-x: auto; }
+.warn { background: var(--warn); } .error { background: var(--bad); }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 1rem;
+  margin: 0 0 1rem; }
+.tiles .tile { margin: 0; }
+.tile b { display: block; font-size: 1.7rem; font-weight: 600; line-height: 1.2; }
+.tile span, .soft, footer { color: var(--soft); font-size: 13px; }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+th, td { text-align: left; padding: .5rem .5rem; border-bottom: 1px solid var(--line);
+  vertical-align: top; }
+tr:last-child td { border-bottom: 0; } th { color: var(--soft); font-weight: 600; }
+td.keep { white-space: nowrap; }
+td.name { min-width: 10rem; overflow-wrap: anywhere; } /* names go up to 253 characters */
+td ul { margin: 0; padding-left: 1.1rem; }
+td form { margin: 0 .3rem 0 0; display: inline-block; }
+button, input { font: inherit; color: inherit; background: var(--card);
+  border: 1px solid var(--soft); border-radius: 6px; padding: .25rem .6rem; }
+button { cursor: pointer; } button:hover { border-color: var(--ink); }
+input[type=text], input[type=password] { width: 16rem; max-width: 100%; }
+.verdict { font-weight: 600; margin-right: .5rem; }
+.chart { display: block; width: 100%; min-width: 40rem; }
+.chart text { font-size: 12px; fill: var(--soft); }
+.chart .peak { fill: var(--ink); text-anchor: middle; }
+.chart .grid { stroke: var(--line); } .chart .bar { fill: var(--bar); }
+.chart .hit { fill: transparent; } .chart .hour:hover .hit { fill: var(--line); }
+@media (max-width: 40rem) {
+  .findings thead { display: none; }
+  .findings tr { display: block; padding: .6rem 0; border-bottom: 1px solid var(--line); }
+  .findings td { display: block; border: 0; padding: .15rem 0; } }
+details { margin-top: .5rem; } summary { cursor: pointer; color: var(--soft); font-size: 13px; }
 """.strip()
 
 
@@ -68,6 +97,10 @@ class App:
     notes: dict[str, str] = field(default_factory=dict)
 
 
+KEEP = ' class="keep"'  # a cell that mustn't wrap
+NAME = ' class="name"'  # one that may wrap anywhere
+
+
 def e(value: object) -> str:
     return html.escape("" if value is None else str(value), quote=True)
 
@@ -80,15 +113,17 @@ def page(title: str, body: str, csrf: str | None = None) -> str:
     nav = ""
     if csrf is not None:
         nav = (
-            '<nav><a href="/">Flags and blocks</a><a href="/search">Search</a>'
+            '<nav><a href="/">Findings and blocks</a><a href="/search">Search</a>'
             '<form method="post" action="/logout">'
             f'<input type="hidden" name="csrf" value="{e(csrf)}">'
             "<button>Sign out</button></form></nav>"
         )
     return (
         '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
         f'<title>{e(title)}</title><link rel="stylesheet" href="/style.css"></head>'
-        f"<body>{nav}<h1>{e(title)}</h1>{body}</body></html>"
+        f"<body>{nav}<h1>{e(title)}</h1>{body}"
+        f"<footer>Times are {e(time.strftime('%Z'))}.</footer></body></html>"
     )
 
 
@@ -98,14 +133,24 @@ def table(rows: list[dict], columns: list[tuple[str, str]], extra=None) -> str:
     head = "".join(f"<th>{e(label)}</th>" for _, label in columns) + ("<th></th>" if extra else "")
     body = ""
     for row in rows:
-        cells = "".join(f"<td>{cell(key, row.get(key))}</td>" for key, _ in columns)
+        cells = "".join(
+            f"<td{cell_class(key)}>{cell(key, row.get(key))}</td>" for key, _ in columns
+        )
         body += f"<tr>{cells}{f'<td>{extra(row)}</td>' if extra else ''}</tr>"
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def cell_class(key: str) -> str:
+    if key in TIMES or key == "client":
+        return KEEP
+    return NAME if key in ("name", "blocked") else ""
+
+
 def cell(key: str, value: object) -> str:
-    if key in ("time", "last", "first_seen", "last_seen"):
+    if key in TIMES:
         return e(when(value))  # type: ignore[arg-type]
+    if isinstance(value, int):
+        return f"{value:,}"
     return e(value)
 
 
@@ -280,58 +325,104 @@ class Handler(BaseHTTPRequestHandler):
 
         return button
 
-    def verdict_buttons(self, csrf: str, verdicts: dict):
+    def finding_row(self, finding: dict, csrf: str, verdicts: dict) -> str:
+        reasons = "".join(
+            f'<li>{e(f["reason"])} <span class="soft">Seen in {f["times"]:,} '
+            f"{'check' if f['times'] == 1 else 'checks'}.</span></li>"
+            for f in finding["flags"]
+        )
+        return (
+            f"<tr><td{KEEP}>{e(when(finding['last_seen']))}</td><td{KEEP}>{e(finding['client'])}</td>"
+            f"<td{NAME}>{e(finding['domain'])}</td><td><ul>{reasons}</ul></td>"
+            f"<td{KEEP}>{self.verdict_cell(finding, csrf, verdicts)}</td></tr>"
+        )
+
+    def verdict_cell(self, finding: dict, csrf: str, verdicts: dict) -> str:
+        given = [verdicts.get(key_of({**finding, **flag})) for flag in finding["flags"]]
+        settled = given[0] if len(set(given)) == 1 else None
+        shown = f'<span class="verdict">{e(LABELS[settled])}</span>' if settled else ""
+        if not settled and any(given):
+            shown = '<span class="soft">More rules fired since the verdict</span><br>'
         if self.app.verdicts is None:
-            return None
+            return shown
+        hidden = f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(
+            f'<input type="hidden" name="{f}" value="{e(finding[f])}">' for f in FINDING
+        )
+        return shown + "".join(
+            f'<form method="post" action="/verdict">{hidden}'
+            f'<button name="verdict" value="{choice}">{e(BUTTONS[choice])}</button></form>'
+            for choice in ([CLEAR] if settled else [REAL, FALSE_ALARM])
+        )
 
-        def buttons(row: dict) -> str:
-            current = verdicts.get(key_of(row))
-            hidden = f'<input type="hidden" name="csrf" value="{e(csrf)}">' + "".join(
-                f'<input type="hidden" name="{f}" value="{e(row.get(f))}">' for f in KEY_FIELDS
+    def overview(self, verdicts: dict) -> str:
+        store = self.app.store
+        hours = store.activity()
+        lookups, blocked = (sum(h[k] for h in hours) for k in ("lookups", "blocked"))
+        waiting = {
+            tuple(flag[f] for f in FINDING)
+            for flag in store.flag_keys()
+            if key_of(flag) not in verdicts
+        }
+        last = store.last_lookup()
+        quiet = ""
+        if last is None:
+            quiet = "Nothing has been logged yet."
+        elif store.clock() - last > QUIET:
+            quiet = f"The last lookup was logged at {when(last)}."
+        if quiet:
+            quiet = (
+                f'<p class="warn"><b>{e(quiet)}</b> The DNS server may be down, or devices may '
+                "be using another resolver.</p>"
             )
-            shown = f'<span class="{current}">{e(LABELS[current])}</span> ' if current else ""
-            choices = [CLEAR] if current else [REAL, FALSE_ALARM]
-            return shown + "".join(
-                f'<form method="post" action="/verdict">{hidden}'
-                f'<button name="verdict" value="{choice}">{e(BUTTONS[choice])}</button></form>'
-                for choice in choices
-            )
-
-        return buttons
+        share = f"{blocked / lookups:.1%} of lookups" if lookups else "no lookups"
+        tiles = [
+            (len(waiting), "Findings to review", "last 7 days"),
+            (lookups, "Lookups", "last 24 hours"),
+            (blocked, "Blocked", share),
+            (store.devices(), "Devices", "last 24 hours"),
+        ]
+        shown = "".join(
+            f'<div class="tile">{e(name)}<b>{n:,}</b><span>{e(under)}</span></div>'
+            for n, name, under in tiles
+        )
+        rows = table(hours, [("start", "Hour"), ("lookups", "Lookups"), ("blocked", "Blocked")])
+        return (
+            f'{quiet}<div class="tiles">{shown}</div><section><h2>Lookups per hour</h2>'
+            f"{chart.per_hour(hours)}<details><summary>Show as a table</summary>{rows}"
+            "</details></section>"
+        )
 
     def home(self, csrf: str, note: str) -> None:
         shown = f'<p class="note">{e(note)}</p>' if note else ""
-        flags = self.app.store.flags()
         verdicts = load_verdicts(self.app.verdicts)
-        blocks = self.app.store.blocks()
+        findings, total = self.app.store.findings()
+        rows = "".join(self.finding_row(f, csrf, verdicts) for f in findings)
+        listed = "<p>Nothing yet.</p>"
+        if findings:
+            listed = (
+                '<table class="findings"><thead><tr><th>Last seen</th><th>Device</th>'
+                "<th>Domain</th><th>Why</th>"
+                f"<th>Verdict</th></tr></thead><tbody>{rows}</tbody></table>"
+            )
+        if total > len(findings):
+            listed += f"<p>The newest {len(findings)} of {total:,}. The CSV has them all.</p>"
+        blocks = table(
+            self.app.store.blocks(),
+            [
+                ("last", "Last"),
+                ("name", "Name"),
+                ("blocked", "Why"),
+                ("times", "Times"),
+                ("clients", "Devices"),
+            ],
+            self.allow_button(csrf),
+        )
         body = (
-            shown
-            + "<h2>Flags, last 7 days</h2>"
-            + table(
-                flags,
-                [
-                    ("last_seen", "Last seen"),
-                    ("client", "Device"),
-                    ("domain", "Domain"),
-                    ("reason", "Why"),
-                    ("times", "Seen in checks"),
-                ],
-                self.verdict_buttons(csrf, verdicts),
-            )
-            + '<p><a href="/export/flags.csv">Export 30 days as CSV</a></p>'
-            + "<h2>Blocked, last 24 hours</h2>"
-            + table(
-                blocks,
-                [
-                    ("last", "Last"),
-                    ("name", "Name"),
-                    ("blocked", "Why"),
-                    ("times", "Times"),
-                    ("clients", "Devices"),
-                ],
-                self.allow_button(csrf),
-            )
-            + '<p><a href="/export/blocks.csv">Export 30 days as CSV</a></p>'
+            f"{shown}{self.overview(verdicts)}"
+            f"<section><h2>Findings, last 7 days</h2>{listed}"
+            '<p><a href="/export/flags.csv">Export 30 days as CSV</a></p></section>'
+            f"<section><h2>Blocked, last 24 hours</h2>{blocks}"
+            '<p><a href="/export/blocks.csv">Export 30 days as CSV</a></p></section>'
         )
         self.send(HTTPStatus.OK, page("DNS sensor", body, csrf))
 
@@ -386,31 +477,27 @@ class Handler(BaseHTTPRequestHandler):
         if self.app.verdicts is None:
             self.send(HTTPStatus.NOT_FOUND, page("Not found", "<p>No verdicts file was given.</p>"))
             return
-        key = tuple(fields.get(f, "") for f in KEY_FIELDS)
+        finding = {f: fields.get(f, "") for f in FINDING}
         choice = fields.get("verdict", "")
-        if choice not in CHOICES or not self.app.store.has_flag(*key):
-            note = "That flag or choice wasn't recognised; nothing was recorded."
+        rules = self.app.store.rules(**finding) if choice in CHOICES else []
+        if not rules:
+            note = "That finding or choice wasn't recognised; nothing was recorded."
         else:
+            by = self.client_address[0]
             try:
-                save_verdict(self.app.verdicts, key, choice, self.client_address[0])  # type: ignore[arg-type]
+                for rule in rules:
+                    save_verdict(self.app.verdicts, key_of({**finding, "rule": rule}), choice, by)
             except VerdictError as error:
                 note = str(error)
             else:
-                record(
-                    self.app.audit,
-                    {
-                        "time": time.time(),
-                        "who": "admin",
-                        "from": self.client_address[0],
-                        "verdict": choice,
-                        **dict(zip(KEY_FIELDS, key, strict=True)),
-                    },
-                )
-                note = f"{key[3]}: {NOTES[choice]}"
+                entry = {"time": time.time(), "who": "admin", "from": by, "verdict": choice}
+                record(self.app.audit, {**entry, **finding, "rules": rules})
+                note = f"{finding['domain']}: {NOTES[choice]}"
         self.app.notes[self.token() or ""] = note
         self.redirect("/")
 
 
+FINDING = ("kind", "client", "domain")
 LABELS = {REAL: "Real", FALSE_ALARM: "False alarm"}
 BUTTONS = {REAL: "Real", FALSE_ALARM: "False alarm", CLEAR: "Undo"}
 NOTES = {REAL: "marked real.", FALSE_ALARM: "marked a false alarm.", CLEAR: "back to not reviewed."}

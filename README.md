@@ -42,7 +42,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 728 tests
+uv run pytest                                                 # 751 tests
 ```
 
 ```
@@ -334,12 +334,15 @@ uv run python -m app.admin --db queries.db --allowlist my-allowlist.txt
 # then open http://127.0.0.1:8053/
 ```
 
-It shows the last week's flags with their reasons, the last day's blocks, a search over 30
-days, and CSV exports. Each block has an **Allow** button. It adds the domain to the
+It shows lookups per hour, the last week's findings with their reasons, the last day's
+blocks, a search over 30 days, and CSV exports. If nothing has been logged for an hour it says
+so, since the sensor may be down or devices may be going around it. Each block has an **Allow** button. It adds the domain to the
 allowlist file the DNS server was started with, which the server reloads within 10 seconds,
 and appends who, from where and when to `admin-audit.jsonl`.
 
-Each flag has **Real** and **False alarm** buttons (and **Undo**). The choice goes to
+A tunnel usually sets off several rules, so flags on the same device and domain are shown as
+one finding, with **Real** and **False alarm** buttons (and **Undo**) that mark all of them. If
+another rule fires after the verdict, the finding comes back for review. The choice goes to
 `verdicts.jsonl` next to the log, one JSON line each with the last one winning, so the log
 itself stays read-only. A verdict names the flag by kind, rule, device and domain, so it still
 applies if the flag is purged and found again. The pilot's false-alarm numbers come from
@@ -441,7 +444,7 @@ app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/config.py     the TOML config file, turned into checked flags
-app/admin/        the admin page: sign-in, read-only data, allow, web
+app/admin/        the admin page: sign-in, read-only data, allow, chart, web
 app/verdicts.py   real / false-alarm marks on flags
 app/report.py     the pilot report
 Dockerfile, docker-compose.yml   the image and the two services
