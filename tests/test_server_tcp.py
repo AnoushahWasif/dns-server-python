@@ -1,4 +1,7 @@
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -215,3 +218,34 @@ def test_closing_the_listener_stops_the_loop():
     sock.close()
     thread.join(3)
     assert not thread.is_alive()
+
+
+def start_server(port):
+    zone = os.path.join(os.path.dirname(__file__), "..", "examples", "example.test.zone")
+    command = [sys.executable, "-m", "app.main", "--zone", zone, "--port", str(port)]
+    # our own interpreter with fixed arguments
+    server = subprocess.Popen(command, stderr=subprocess.PIPE)  # noqa: S603
+    for _ in range(100):
+        try:
+            ask("example.test", Type.A, "127.0.0.1", port, timeout=0.2, tcp=True)
+            return server
+        except OSError:
+            if server.poll() is not None:
+                break
+            time.sleep(0.05)
+    server.kill()
+    raise AssertionError(server.communicate()[1].decode())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows lets a closed server's port go at once")
+def test_a_restart_with_a_client_connected_gets_the_port_back():
+    port = free_port_for_udp_and_tcp()
+    first = start_server(port)
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+        client.sendall(frame(query()))
+        assert read_message(client, 2)
+        first.terminate()
+        first.communicate(timeout=10)
+    second = start_server(port)
+    second.terminate()
+    second.communicate(timeout=10)
