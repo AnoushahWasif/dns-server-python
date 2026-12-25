@@ -42,7 +42,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 716 tests
+uv run pytest                                                 # 728 tests
 ```
 
 ```
@@ -314,6 +314,13 @@ From the DGA model it raises two kinds of flag:
   alarms (short or run-together real names) land here, since real sites resolve.
 
 Blocked lookups, local names (`.local`, `.lan`, `home.arpa`) and reverse lookups aren't scored.
+A name under a private suffix from the Public Suffix List (`d7mkfjxxsidmm4.cloudfront.net`,
+`someone.github.io`) only counts towards a burst. The hosting company picked that label, often
+at random, so it can't raise a single-name flag. Running three generated days through the
+detector showed why: 1,404 single-name flags, every one a CloudFront name, and none after
+the change. Bursts still score these names, because some DGA families use dynamic DNS
+(mewsei on `no-ip.org`, symmi and corebot on `ddns.net`) and ask mostly for names that don't
+exist.
 If the model file doesn't pass its checks, DGA detection is off with a warning and the
 tunnelling rules still run.
 
@@ -377,7 +384,7 @@ On generated traffic (`python -m scripts.tunnel_check`, a few seconds):
 | Slow leak, 30 hex characters in an A lookup every 10 or 30 s | over the day |
 | Slow leak, one a minute | **missed** (1,424 names, under the day limit of 2,000) |
 | Beacon asking for TXT orders every 1 or 5 minutes | over the day |
-| A normal day: 8 devices, 48,362 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged |
+| A normal day: 8 devices, 48,362 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged by these rules (the DGA model's CloudFront false alarms are covered above) |
 
 The tunnels are written from how each tool encodes data; no tool was run. The normal day is
 built from patterns real services use, so "nothing flagged" says the limits aren't silly,
