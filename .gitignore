@@ -165,3 +165,6 @@ feeds/
 *.db-wal
 *.db-shm
 *.key
+
+# scripts.demo_log
+/demo/

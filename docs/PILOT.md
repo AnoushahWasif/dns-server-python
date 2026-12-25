@@ -55,7 +55,7 @@ Then point the network at it:
 
 ## Every day (about 5 minutes)
 
-- Open the admin page. Mark each new flag **Real** or **False alarm**. If you can't tell, look
+- Open the admin page. Mark each new finding **Real** or **False alarm**. If you can't tell, look
   the device and domain up with Search before deciding, and leave it unmarked rather than
   guess.
 - For a block that broke something, use **Allow**. Note which list it came from. Over-blocking
@@ -101,7 +101,7 @@ settings. The sensor never sees it.
 
 ## What goes in the README
 
-From the final report: days run, devices, lookups, share blocked, flags real / false alarm /
+From the final report: days run, devices, lookups, share blocked, findings real / false alarm /
 unreviewed, false alarms a day, flags by rule, and anything real that was caught, in a
 sentence each. Also the gaps and what over-blocking was allowed. A handful of devices on one
 network is a first reading, not a rate for offices, and the README should say so.
