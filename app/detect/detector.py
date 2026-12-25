@@ -13,7 +13,7 @@ from pathlib import Path
 
 from app.detect import tunnel
 from app.detect.model import Model
-from app.detect.psl import registered_domain
+from app.detect.psl import registered_domain, under_private_suffix
 from app.querylog import SCHEMA_VERSION, Flag, LogError, save_flags
 
 log = logging.getLogger("dns")
@@ -98,7 +98,10 @@ class Detector:
                 continue
             if rcode == NXDOMAIN:
                 missing[client][domain] = score
-            elif rcode == 0:
+            elif rcode == 0 and not under_private_suffix(domain):
+                # a name under a private suffix (d1a2b3c4.cloudfront.net) that exists was
+                # picked by the hosting company, often at random. Still scored in bursts:
+                # DGAs on dynamic DNS (no-ip.org, ddns.net) ask for names that don't exist.
                 resolved[client, domain] = score
         flags = []
         for client, domains in missing.items():
