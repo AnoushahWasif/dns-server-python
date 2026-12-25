@@ -71,3 +71,47 @@ def test_ascii_form():
     assert ascii_form("CO.UK") == "co.uk"
     assert ascii_form("公司.cn") == "xn--55qx5d.cn"
     assert ascii_form("*.公司.cn") == "*.xn--55qx5d.cn"
+
+
+SECTIONS = SuffixList(
+    """
+// ===BEGIN ICANN DOMAINS===
+com
+net
+*.ck
+!www.ck
+// ===END ICANN DOMAINS===
+// ===BEGIN PRIVATE DOMAINS===
+cloudfront.net
+*.compute.example.com
+!www.compute.example.com
+// ===END PRIVATE DOMAINS===
+"""
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "private"),
+    [
+        ("d7mkfjxxsidmm4.cloudfront.net", True),
+        ("A.B.CloudFront.Net.", True),
+        ("x.eu.compute.example.com", True),  # a private wildcard
+        ("www.compute.example.com", True),  # a private exception
+        ("example.com", False),
+        ("cloudfront.example.net", False),
+        ("x.y.ck", False),  # an ICANN wildcard
+        ("www.ck", False),  # an ICANN exception
+        ("unlisted.zz", False),  # the implicit "*" rule
+    ],
+)
+def test_private_section_rules_are_told_apart(name, private):
+    assert SECTIONS.under_private(name) is private
+
+
+def test_the_real_lists_private_section():
+    psl = default()
+    assert len(psl.private) > 3000
+    for name in ("d1a2b3c4.cloudfront.net", "me.github.io", "x.ddns.net", "b.s3.amazonaws.com"):
+        assert psl.under_private(name), name
+    for name in ("example.com", "evil.co.uk", "x.amazon.com"):
+        assert not psl.under_private(name), name

@@ -16,13 +16,23 @@ class SuffixList:
         self.rules: set[str] = set()
         self.wildcards: set[str] = set()  # "*.ck" is kept as "ck"
         self.exceptions: set[str] = set()  # "!www.ck" is kept as "www.ck"
+        # rules from the list's private section (cloudfront.net, github.io): names under them
+        # are handed out by a company to its customers, not bought from a registrar
+        self.private: set[str] = set()
+        in_private = False
         for line in text.splitlines():
             rule = line.strip()
+            if "===BEGIN PRIVATE DOMAINS===" in rule:
+                in_private = True
+            elif "===END PRIVATE DOMAINS===" in rule:
+                in_private = False
             if not rule or rule.startswith("//"):
                 continue
             rule = ascii_form(rule.split()[0])
             if rule is None:
                 continue
+            if in_private:
+                self.private.add(rule)
             if rule.startswith("!"):
                 self.exceptions.add(rule[1:])
             elif rule.startswith("*."):
@@ -32,16 +42,27 @@ class SuffixList:
 
     def suffix(self, name: str) -> str:
         """The longest public suffix of a lower-case name without a trailing dot."""
+        return self.match(name)[0]
+
+    def match(self, name: str) -> tuple[str, str | None]:
+        """The public suffix and the rule that gave it (None for the implicit "*")."""
         labels = name.split(".")
         for i in range(len(labels)):
             candidate = ".".join(labels[i:])
             if candidate in self.exceptions:
-                return ".".join(labels[i + 1 :])
+                return ".".join(labels[i + 1 :]), "!" + candidate
             if candidate in self.rules:
-                return candidate
-            if i + 1 < len(labels) and ".".join(labels[i + 1 :]) in self.wildcards:
-                return candidate
-        return labels[-1]  # the implicit "*" rule: any unlisted TLD is a suffix
+                return candidate, candidate
+            parent = ".".join(labels[i + 1 :])
+            if i + 1 < len(labels) and parent in self.wildcards:
+                return candidate, "*." + parent
+        return labels[-1], None  # the implicit "*" rule: any unlisted TLD is a suffix
+
+    def under_private(self, name: str) -> bool:
+        """True if the name's suffix comes from the private section, like
+        d1a2b3.cloudfront.net or someone.github.io."""
+        rule = self.match(name.lower().rstrip("."))[1]
+        return rule is not None and rule in self.private
 
     def registered(self, name: str) -> str | None:
         """The suffix and one label more, or None if the name is itself a suffix."""
@@ -73,3 +94,7 @@ def default() -> SuffixList:
 
 def registered_domain(name: str) -> str | None:
     return default().registered(name)
+
+
+def under_private_suffix(name: str) -> bool:
+    return default().under_private(name)
