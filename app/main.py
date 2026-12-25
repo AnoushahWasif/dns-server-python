@@ -118,18 +118,22 @@ def record(
     querylog: QueryLog | None,
     block: Block | None = None,
 ) -> None:
-    """A line on the console and a row in the query log for a reply we sent. The reply is
-    parsed once for both; the row goes on the log's queue, which never waits. The block
-    comes from the policy, not the reply: a client without EDNS never gets the reason."""
+    """A row in the query log for a reply we sent, or a line on the console if there's no log.
+    Never both: Docker and journald keep the console, so a line there would hold on to the
+    addresses and names that the log hashes and deletes. The row goes on the log's queue,
+    which never waits. The block comes from the policy, not the reply: a client without EDNS
+    never gets the reason."""
     try:
         message = Message.parse(reply)
     except FormatError:
         log.info("%s unreadable reply", client)
         return
     reason = str(block) if block else None
-    tcp = " (tcp)" if transport == "tcp" else ""
-    log.info("%s %s%s", client, describe_message(message, reason), tcp)
-    if querylog is None or not message.questions:
+    if querylog is None:
+        tcp = " (tcp)" if transport == "tcp" else ""
+        log.info("%s %s%s", client, describe_message(message, reason), tcp)
+        return
+    if not message.questions:
         return
     question = message.questions[0]
     querylog.put(

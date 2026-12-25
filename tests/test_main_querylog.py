@@ -89,6 +89,17 @@ def test_tcp_replies_are_logged_as_tcp(tmp_path):
     assert rows(path)[0][5] == "tcp"
 
 
+def test_a_lookup_goes_to_the_log_or_the_console_never_both(tmp_path, caplog):
+    reply = handle(query("www.example.test"), ZONE)
+    querylog = QueryLog(tmp_path / "q.db")
+    with caplog.at_level("DEBUG"):
+        record(reply, "10.0.0.9", "udp", querylog)
+        querylog.close()
+        assert "10.0.0.9" not in caplog.text and "www.example.test" not in caplog.text
+        record(reply, "10.0.0.9", "udp", None)
+    assert "10.0.0.9 www.example.test" in caplog.text
+
+
 def test_an_unreadable_reply_is_skipped(tmp_path, caplog):
     path = tmp_path / "q.db"
     querylog = QueryLog(path)
