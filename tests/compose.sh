@@ -6,28 +6,26 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mode=${1:-ports}
-compose=(docker compose)
-trap '"${compose[@]}" logs --tail 40; "${compose[@]}" down' EXIT
+trap 'docker compose logs --tail 40; docker compose down' EXIT
 
+SENSOR_ADDRESS=$(ip -4 route get 1.1.1.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')
+export SENSOR_ADDRESS
 if [ "$mode" = host ]; then
-  python3 - > /tmp/compose-host.yml <<'PY'
-text = open("docker-compose.yml").read()
-ports = '    ports:\n      - "53:53/udp"\n      - "53:53/tcp"\n'
-assert text.count(ports) == 1
-print(text.replace(ports, "    network_mode: host\n"), end="")
-PY
-  compose=(docker compose --project-directory . -f /tmp/compose-host.yml)
+  export COMPOSE_FILE=docker-compose.yml:docker-compose.host.yml
+  sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
 fi
 
 mkdir -p data && touch data/allowlist.txt && sudo chown -R 10001 data
-"${compose[@]}" run --rm -T --entrypoint python admin -c "
+docker compose run --rm -T --entrypoint python admin -c "
 from pathlib import Path
 from app.admin.auth import save_password
 save_password(Path('/data/admin.json'), 'only for this test')"
-"${compose[@]}" up -d --wait --wait-timeout 90
+docker compose up -d --wait --wait-timeout 90
 
-uv run python -m app.query example.com --server 127.0.0.1 --port 53 | tee /dev/stderr | grep -q NOERROR
+uv run python -m app.query example.com --server "$SENSOR_ADDRESS" --port 53 > answer.txt
+cat answer.txt && grep -q NOERROR answer.txt
 code=$(curl -s -o /dev/null -w '%{http_code}' -d 'password=only for this test' http://127.0.0.1:8053/login)
 test "$code" = 303
 sleep 2 # the log is written in batches
-"${compose[@]}" exec -T admin python -m app.report --db /data/queries.db --days 1 | tee /dev/stderr | grep -q "1 devices"
+docker compose exec -T admin python -m app.report --db /data/queries.db --days 1 > report.md
+cat report.md && grep -q "1 devices" report.md
