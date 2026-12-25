@@ -46,10 +46,10 @@ def test_days_rules_and_lists_are_counted(log, tmp_path):
     today, yesterday, empty = report.days[20_000], report.days[19_999], report.days[19_998]
     assert (today.lookups, today.devices, today.blocked) == (2, 2, 1)
     assert (yesterday.lookups, yesterday.devices, yesterday.blocked) == (3, 2, 3)
-    assert empty.lookups == 0 and not empty.flags
+    assert empty.lookups == 0 and not empty.findings
     assert report.devices == 3
-    assert yesterday.flags == {"real": 1}
-    assert today.flags == {"false_alarm": 1, "open": 1}
+    assert yesterday.findings == {"real": 1}
+    assert today.findings == {"false_alarm": 1, "open": 1}
     assert report.rules == {
         ("dga", "name"): {"real": 1},
         ("tunnel", "long_names/10m"): {"false_alarm": 1, "open": 1},
@@ -64,7 +64,7 @@ def test_the_markdown_has_the_numbers_the_readme_needs(log, tmp_path):
     assert text.startswith("## Pilot, 2024-10-02 to 2024-10-04 (UTC)\n")
     assert "- 2 of 3 days with lookups; 5 lookups from 3 devices" in text
     assert "- 4 blocked (80.0%)" in text
-    assert "- 3 flags: 0 real, 1 false alarms, 2 not reviewed" in text
+    assert "- 3 findings: 0 real, 1 false alarms, 2 not reviewed" in text
     assert "- 0.50 false alarms a day (over days with lookups)" in text
     assert "| 2024-10-02 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |" in text  # the gap shows
     assert "| 2024-10-04 | 2 | 2 | 1 | 2 | 0 | 1 | 1 |" in text
@@ -140,3 +140,26 @@ def test_the_command_exits_with_a_message(tmp_path):
     with pytest.raises(SystemExit) as stopped:
         main(["--db", str(tmp_path / "nope.db")])
     assert "doesn't exist" in str(stopped.value.code)
+
+
+def test_rules_on_one_domain_count_as_one_finding(tmp_path):
+    path, marks = tmp_path / "queries.db", tmp_path / "verdicts.jsonl"
+    QueryLog(path).close()
+    rules = ["long_names/10m", "many_names/10m", "many_names/1d"]
+    with sqlite3.connect(path) as db:
+        add(db, NOW, "a", "x.t.example")
+        add(db, NOW - DAY, "a", "x.t.example")
+        flags = [Flag("a", "t.example", "tunnel", rule, "why", {}) for rule in rules]
+        save_flags(db, flags[:2], NOW - DAY)
+        save_flags(db, flags[2:], NOW)  # the same find, not a new one today
+    for rule in rules[:2]:
+        verdicts.save(marks, ("tunnel", rule, "a", "t.example"), verdicts.FALSE_ALARM, "me")
+    report = gather(path, marks, days=2, clock=lambda: NOW)
+    assert [d.findings for d in report.days.values()] == [{"open": 1}, {}]  # one rule unmarked
+    verdicts.save(marks, ("tunnel", rules[2], "a", "t.example"), verdicts.FALSE_ALARM, "me")
+    report = gather(path, marks, days=2, clock=lambda: NOW)
+    assert [d.findings for d in report.days.values()] == [{"false_alarm": 1}, {}]
+    assert len(report.rules) == 3 and "- 0.50 false alarms a day" in render(report)
+    # found before the period: the rule is new, the finding isn't
+    report = gather(path, marks, days=1, clock=lambda: NOW)
+    assert not report.days[20_000].findings and len(report.rules) == 1

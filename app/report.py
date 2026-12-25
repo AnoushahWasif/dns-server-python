@@ -3,7 +3,9 @@ file (docs/SENSOR.md, phase 7). Read-only, like the admin page.
 
 python -m app.report --db queries.db --days 28 > pilot.md
 
-Days are UTC. A day with no lookups is still listed, so a gap where the sensor was down shows.
+A finding is one kind, device and domain, as on the admin page: a tunnel that sets off five rules
+is one find, or one false alarm, not five. Days are UTC. A day with no lookups is still listed,
+so a gap where the sensor was down shows.
 """
 
 import argparse
@@ -33,7 +35,7 @@ class Day:
     lookups: int = 0
     devices: int = 0
     blocked: int = 0
-    flags: Counter = field(default_factory=Counter)  # verdict (or "open") -> new flags
+    findings: Counter = field(default_factory=Counter)  # verdict (or "open") -> new findings
 
 
 @dataclass
@@ -84,18 +86,23 @@ def gather(
             " GROUP BY blocked",
             (since,),
         ):
-            found = LIST.search(reason)
-            report.lists[found.group(1) if found else "other"] += count
+            named = LIST.search(reason)
+            report.lists[named.group(1) if named else "other"] += count
         marked = verdicts.load(verdicts_path)
+        found: dict[tuple[str, str, str], tuple[float, set[str]]] = {}
         for kind, rule, client, domain, first_seen in db.execute(
-            "SELECT kind, rule, client, domain, first_seen FROM flags WHERE first_seen >= ?",
-            (since,),
+            "SELECT kind, rule, client, domain, first_seen FROM flags"
         ):
             verdict = marked.get((kind, rule, client, domain), "open")
+            earliest, given = found.get((kind, client, domain), (first_seen, set()))
+            found[kind, client, domain] = min(earliest, first_seen), given | {verdict}
+            if first_seen >= since:
+                report.rules.setdefault((kind, rule), Counter())[verdict] += 1
+        for first_seen, given in found.values():
             day = int(first_seen // DAY)
             if day in report.days:
-                report.days[day].flags[verdict] += 1
-            report.rules.setdefault((kind, rule), Counter())[verdict] += 1
+                # rules that disagree: one fired after the verdict, so it needs another look
+                report.days[day].findings[given.pop() if len(given) == 1 else "open"] += 1
     return report
 
 
@@ -105,7 +112,7 @@ def render(report: Report) -> str:
     live = [d for d in days.values() if d.lookups]
     lookups = sum(d.lookups for d in days.values())
     blocked = sum(d.blocked for d in days.values())
-    totals = sum((d.flags for d in days.values()), Counter())
+    totals = sum((d.findings for d in days.values()), Counter())
     lines = [f"## Pilot, {date(first)} to {date(last)} (UTC)", ""]
     if not live:
         return "\n".join([*lines, "No lookups in this period.", ""])
@@ -115,17 +122,17 @@ def render(report: Report) -> str:
         f"- {len(live)} of {len(days)} days with lookups; {lookups:,} lookups from "
         f"{report.devices} devices",
         f"- {blocked:,} blocked ({share})",
-        f"- {sum(totals.values())} flags: {totals[verdicts.REAL]} real, "
+        f"- {sum(totals.values())} findings: {totals[verdicts.REAL]} real, "
         f"{totals[verdicts.FALSE_ALARM]} false alarms, {totals['open']} not reviewed",
         f"- {per_day:.2f} false alarms a day (over days with lookups)",
         "",
         "### Per day",
         "",
-        "| Day | Lookups | Devices | Blocked | New flags | Real | False alarms | Not reviewed |",
+        "| Day | Lookups | Devices | Blocked | New findings | Real | False alarms | Not reviewed |",
         "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for number, day in sorted(days.items()):
-        f = day.flags
+        f = day.findings
         lines.append(
             f"| {date(number)} | {day.lookups:,} | {day.devices} | {day.blocked:,} | "
             f"{sum(f.values())} | {f[verdicts.REAL]} | {f[verdicts.FALSE_ALARM]} | {f['open']} |"

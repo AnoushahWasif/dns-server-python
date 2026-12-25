@@ -1,13 +1,31 @@
 # dns-server-python
 
-A DNS server written from the raw bytes up, with only the Python standard library. It parses
-and builds packets by hand (RFC 1035) answers authoritatively from a zone file, and resolves
-everything else either by forwarding to an upstream resolver or recursively from the root
-servers, through a TTL cache.
+A DNS server for a home or small office that watches for trouble. It blocks names on threat
+feeds, flags devices that look infected (malware-generated names, data smuggled out in DNS
+lookups), and says why in plain words. It runs on the Python standard library alone, down to
+parsing the packets.
 
-It started as the [CodeCrafters "Build your own DNS server"](https://app.codecrafters.io/courses/dns-server/overview)
+![The admin page: lookups per hour, and two findings with their reasons and verdict buttons](docs/images/admin.png)
+
+*A generated day, not a real network. The flags come from the real detector run over it.*
+
+Try it without touching your network (about half a minute to generate):
+
+```sh
+uv sync
+uv run python -m scripts.demo_log demo
+uv run python -m app.admin --set-password
+uv run python -m app.admin --db demo/queries.db     # http://127.0.0.1:8053/
+```
+
+Underneath is a full DNS server: it answers from a zone file, and resolves everything else by
+forwarding or recursively from the root servers, through a TTL cache. It started as the
+[CodeCrafters "Build your own DNS server"](https://app.codecrafters.io/courses/dns-server/overview)
 starter (the first commit is the untouched template) and goes past it, with the attacks on DNS
 in mind: malformed packets, compression loops, cache poisoning and amplification.
+
+It hasn't run on a real network yet. The [pilot](docs/PILOT.md) is next, and its false-alarm
+numbers will go here.
 
 ## Status
 
@@ -42,7 +60,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 751 tests
+uv run pytest                                                 # 756 tests
 ```
 
 ```
@@ -404,10 +422,11 @@ uv run python -m app.report --db queries.db --days 28 > pilot.md
 ```
 
 It reads the log (read-only) and the verdicts file and writes markdown. You get a summary
-(lookups, devices, share blocked, flags split into real, false alarm and not reviewed, false
-alarms a day), then a table per UTC day, flags by rule, and blocks by list. A day with no
+(lookups, devices, share blocked, findings split into real, false alarm and not reviewed,
+false alarms a day), then a table per UTC day, flags by rule, and blocks by list. A day with no
 lookups still gets a row, so a gap where the sensor was down shows up. The pilot's numbers in
-this README will come from this, not from counting by hand.
+this README will come from this, not from counting by hand. As on the admin page, a tunnel
+that sets off five rules is one finding, so a false alarm isn't counted five times.
 
 ### Docker
 
@@ -461,7 +480,7 @@ app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
 examples/         an example zone, block and allow lists
-scripts/          benchmarks, the public suffix list updater, generated traffic
+scripts/          benchmarks, the public suffix list updater, generated traffic, the demo day
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
 docs/PILOT.md     how the home-network pilot is run
