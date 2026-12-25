@@ -1,5 +1,5 @@
 # The config for docker-compose.yml. Paths are inside the container: /data is the volume.
-host = "0.0.0.0"
+# `host` is set in the compose files, as it depends on which one is used.
 port = 53
 allow = ["192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12"]   # narrow this to your LAN
 forward = ["1.1.1.1", "9.9.9.9"]

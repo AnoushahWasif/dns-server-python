@@ -1,0 +1,14 @@
+# For when Docker shows every device as one address: the sensor on the host's own network.
+# Its user isn't root, so the host has to let ordinary programs use port 53 first:
+#   echo net.ipv4.ip_unprivileged_port_start=53 | sudo tee /etc/sysctl.d/90-dns-sensor.conf
+#   sudo sysctl --system
+# Then add to .env, so every docker compose command uses both files:
+#   COMPOSE_FILE=docker-compose.yml:docker-compose.host.yml
+services:
+  sensor:
+    network_mode: host
+    ports: !reset []
+    command: ["--config", "/config/sensor.toml", "--host", "${SENSOR_ADDRESS}"]
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import socket; socket.create_connection(('${SENSOR_ADDRESS}', 53), 3).close()"]

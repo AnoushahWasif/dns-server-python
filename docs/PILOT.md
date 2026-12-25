@@ -24,6 +24,7 @@ end, not from memory.
 ```sh
 git clone https://github.com/AnoushahWasif/dns-server-python && cd dns-server-python
 # narrow `allow` in examples/docker/sensor.toml to your LAN, e.g. ["192.168.1.0/24"]
+cp .env.example .env     # and put this machine's LAN address in it
 mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
 docker compose run --rm admin --set-password --password-file /data/admin.json
 docker compose up -d
@@ -47,9 +48,11 @@ Then point the network at it:
 - `docker compose logs sensor` shows both feeds loaded and "detection on".
 - Admin page: `ssh -L 8053:127.0.0.1:8053 <sensor>`, then open http://127.0.0.1:8053/.
 - **Search for a name you just looked up** on two different devices. If both rows show the
-  same device address (often 172.17.0.1 or 172.18.0.1), Docker is hiding the real ones. Add
-  `network_mode: host` to the `sensor` service, remove its `ports:`, and run
-  `docker compose up -d` again. Every flag depends on telling devices apart.
+  same device address (often 172.17.0.1 or 172.18.0.1), Docker is hiding the real ones. Put
+  the sensor on the host's own network: the three steps are at the top of
+  `docker-compose.host.yml`. Then `docker compose up -d` again. Every finding depends on telling devices apart.
+- **Reboot the machine once** and run `docker compose ps`. If the LAN address wasn't there yet
+  when Docker started, the sensor may stay down until `docker compose up -d`.
 - Every device you expect shows up within a day. A device that never does has a hard-coded
   DNS server. Blocking outbound port 53 at the router fixes that, if you want to.
 

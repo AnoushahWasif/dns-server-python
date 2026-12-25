@@ -435,6 +435,7 @@ that sets off five rules is one finding, so a false alarm isn't counted five tim
 with hashed clients, detection):
 
 ```sh
+cp .env.example .env     # and put this machine's LAN address in it
 mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
 docker compose run --rm admin --set-password --password-file /data/admin.json
 docker compose up -d
@@ -447,13 +448,18 @@ docker compose up -d
   and only `/data` is writable.
 - The health check opens a TCP connection to port 53 rather than sending a query, so it doesn't
   add a row to the log every 30 seconds.
+- DNS is published on the LAN address only. Ubuntu's own resolver already holds port 53 on
+  loopback, so publishing on every address fails there.
 - The admin page is published on the host's loopback only (`127.0.0.1:8053`).
+- `docker-compose.host.yml` puts the sensor on the host's network, for when Docker shows
+  every device as one address.
 - CI builds the image and starts it read-only with no capabilities. It waits for the health
   check, checks the uid, and asks a question over UDP and TCP. Then Trivy scans the image
-  (HIGH and CRITICAL fail the build) and the Dockerfile.
+  (HIGH and CRITICAL fail the build) and the Dockerfile. Both compose setups are started too,
+  with a lookup, a sign-in and a report through each (`tests/compose.sh`).
 
-I haven't run it on a machine of my own yet: the CI job is the only place it has been built.
-The pilot is where it runs for real.
+I haven't run it on a machine of my own yet, only on CI's Ubuntu hosts. The pilot is where it
+runs for real.
 
 ## Structure
 
