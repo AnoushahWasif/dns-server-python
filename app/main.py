@@ -32,7 +32,7 @@ from app.server import (
     own_device,
     truncated_reply,
 )
-from app.tcp import TcpServer
+from app.tcp import TcpServer, listening_socket
 from app.updater import ListProblem, Sources, Updater
 from app.zone import Zone, ZoneError, load
 
@@ -186,9 +186,7 @@ def serve(
         sock.bind((host, port))
         log.info("listening on %s:%d/udp", host, port)
         if tcp:
-            listener = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_STREAM))
-            listener.bind((host, port))
-            listener.listen(128)
+            listener = stack.enter_context(listening_socket((host, port)))
             log.info("listening on %s:%d/tcp", host, port)
 
             def respond(packet: bytes, client: str) -> bytes | None:
