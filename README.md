@@ -60,7 +60,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 757 tests
+uv run pytest                                                 # 769 tests
 ```
 
 ```
@@ -274,6 +274,13 @@ $ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM querie
   address. The key is made on first use and kept next to the database (`queries.key`), so a
   device keeps the same hash across restarts. Hashes can still be linked to each other; that's
   what lets detection group by device.
+- **`--no-log 192.168.1.40`** leaves a device out, for someone who doesn't want to be logged.
+  It's still answered and blocked, but its lookups are never written, so detection can't see
+  it. What the log already holds on it is deleted at the next start. It goes by address, so
+  the device needs a fixed one. One address each, not a range: a typo in a range could stop
+  the whole log without anyone noticing.
+- Deleted rows are overwritten with zeros in the file. SQLite would otherwise leave the names
+  readable there until the space was reused.
 - The database and key are created readable by their owner only, and the server won't start if
   others can read them (on Linux and macOS; Windows has no mode bits to check).
 - Rate-limited and dropped packets are counted, not logged. SIGTERM stops the server the way
