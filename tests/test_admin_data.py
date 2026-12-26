@@ -176,3 +176,49 @@ def test_csv_times_are_utc_dates():
     ]
     parsed = list(csv.reader(io.StringIO(to_csv(rows, ["last_seen", "domain"]))))
     assert parsed[1] == ["2027-01-15 08:00:00", "a.example"] and parsed[2] == ["", "b"]
+
+
+def test_flags_on_one_device_and_domain_are_one_finding(log):
+    def flag(client, rule):
+        return Flag(client, "tunnel.example", "tunnel", rule, "why", {})
+
+    with sqlite3.connect(log) as db:
+        save_flags(db, [flag("10.0.0.2", "long_names/10m"), flag("10.0.0.3", "many_names/1d")], NOW)
+        save_flags(db, [flag("10.0.0.4", "many_names/1d")], NOW - 8 * 86_400)  # too old
+    found, total = store(log).findings()
+    assert total == 2
+    assert {f["client"]: [r["rule"] for r in f["flags"]] for f in found} == {
+        "10.0.0.2": ["long_names/10m", "many_names/10m"],
+        "10.0.0.3": ["many_names/1d"],
+    }
+    assert found[0]["last_seen"] == NOW and len(store(log).flag_keys()) == 3
+    newest, total = store(log).findings(limit=1)
+    assert len(newest) == 1 and total == 2  # the page can say how many it left out
+
+
+def test_a_finding_that_isnt_there_has_no_rules(log):
+    assert store(log).rules("tunnel", "10.0.0.2", "tunnel.example") == ["many_names/10m"]
+    assert store(log).rules("dga", "10.0.0.2", "tunnel.example") == []
+
+
+def test_activity_has_every_hour_and_leaves_out_the_future(log):
+    with sqlite3.connect(log) as db:
+        db.execute(
+            "INSERT INTO queries (time, client, name, qtype, rcode, blocked, transport)"
+            " VALUES (?, 'x', 'future.example', 1, 0, NULL, 'udp')",
+            (NOW + 7200,),
+        )
+    hours = store(log).activity(hours=24)
+    assert len(hours) == 24
+    assert [b["start"] - a["start"] for a, b in zip(hours, hours[1:], strict=False)] == [3600] * 23
+    assert hours[-1]["start"] <= NOW < hours[-1]["start"] + 3600
+    assert sum(h["lookups"] for h in hours) == 4 and sum(h["blocked"] for h in hours) == 2
+    assert hours[0]["lookups"] == 0
+
+
+def test_an_empty_log_has_no_last_lookup_and_no_findings(tmp_path):
+    path = tmp_path / "queries.db"
+    QueryLog(path).close()
+    empty = store(path)
+    assert empty.last_lookup() is None and empty.devices() == 0
+    assert empty.findings() == ([], 0) and len(empty.activity()) == 24

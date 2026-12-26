@@ -129,7 +129,8 @@ unchanged, including when the writer is stuck and every row is dropped.
 files.** A DNS log is browsing history. Rows older than the retention period are deleted daily. With
 `hash_clients = true`, client addresses are stored as an HMAC under a key from the config, so the log
 can still group by device without holding the address. Hashed addresses can still be linked to each
-other; that is the point, and the limitation is written down. The database file is created
+other; that is the point, and the limitation is written down. With the log on, lookups aren't printed on
+the console: running the pilot's setup showed Docker's own log keeping every address and name in the clear. The database file is created
 readable by its owner only.
 
 **S7. Detection runs every minute on new log rows, never on the answer path.** Two kinds:
@@ -137,7 +138,10 @@ readable by its owner only.
   vowel and digit ratios, character bigram likelihood under normal names). Logistic regression or a
   small gradient-boosted model, whichever does better in the notebook. Built in phase 4: the trees
   won (45.9% against 33.3% at the same false-alarm budget), 150 trees of depth 5, scored in pure
-  Python. Internationalised `xn--` names aren't scored.
+  Python. Internationalised `xn--` names aren't scored. Changed after the pilot report's first run on
+  generated days: a name under a private PSL suffix (cloudfront.net, github.io) can't raise a
+  single-name flag, because a hosting company picked the label. It still counts in a burst, since DGAs
+  on dynamic DNS (no-ip.org, ddns.net) mostly ask for names that don't exist.
 - **Tunnelling, per client and registered domain over a window:** many distinct subdomains, long
   labels, high entropy in the labels, many TXT or NULL queries. Rules with thresholds tuned on data,
   each flag saying which rule fired and the numbers. Built in phase 5: three rules (many different
@@ -240,8 +244,8 @@ Each phase is an issue and a PR, with every existing test still passing.
 | 2 | Query log: queue, batched SQLite writer, retention, hashing | Done: drops counted without waiting (tested); median latency the same with no log, a log, and a stuck log |
 | 3 | Feeds: fetch, checks, safe swap, reload | Done: bad, empty, huge, slow, redirected and poisoned feeds tested; two real feeds live |
 | 4 | DGA model in a notebook, JSON weights, per-family results | Done: 45.9% caught on unseen families at 0.1% false alarms, per family in the notebook; word-based families named as the weak spot |
-| 5 | Detector: DGA scores and tunnelling rules over the log | Done: generated iodine-, dnscat2- and dns2tcp-style streams caught in the first minute, a generated normal day flags nothing; a real day is the pilot's job |
-| 6 | Admin app, config file, Docker, health and metrics | Done: sign-in, allow, export and lockout tested over real HTTP; the image is built, started read-only and scanned clean in CI; allowed clients on LAN addresses skip the limiter. No metrics endpoint: the pilot's counts come from the query log |
-| 7 | Pilot: 2 to 4 weeks on the author's home network | False alarms per day and what was caught, written into the README |
+| 5 | Detector: DGA scores and tunnelling rules over the log | Done: generated iodine-, dnscat2- and dns2tcp-style streams caught in the first minute, a generated normal day trips no tunnelling rule; a real day is the pilot's job. The DGA side did raise false alarms on generated days (1,404 on CloudFront names), found by the pilot report and fixed |
+| 6 | Admin app, config file, Docker, health and metrics | Done: sign-in, allow, export and lockout tested over real HTTP; the image is built, started read-only and scanned clean in CI; allowed clients on LAN addresses skip the limiter. No metrics endpoint: the admin page shows the last day's counts, and the pilot's come from the query log |
+| 7 | Pilot: 2 to 4 weeks on the author's home network ([runbook](PILOT.md)) | False alarms per day and what was caught, written into the README |
 
 The LinkedIn post comes after phase 7, with the pilot's real numbers. A home network is small (a handful of devices), so the false-alarm rate it gives is a first reading, not a claim about offices.

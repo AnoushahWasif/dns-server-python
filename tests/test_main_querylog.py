@@ -14,8 +14,7 @@ from app.policy import Policy
 from app.querylog import QueryLog, hash_client
 from app.ratelimit import RateLimiter
 from app.server import handle
-from tests.fakes import udp_round_trip
-from tests.test_query import free_port
+from tests.fakes import free_port_for_udp_and_tcp, udp_round_trip
 from tests.test_server import ZONE, FlakySocket, RecordingSocket
 
 
@@ -88,6 +87,17 @@ def test_tcp_replies_are_logged_as_tcp(tmp_path):
     record(handle(query("www.example.test"), ZONE), "10.0.0.9", "tcp", querylog)
     querylog.close()
     assert rows(path)[0][5] == "tcp"
+
+
+def test_a_lookup_goes_to_the_log_or_the_console_never_both(tmp_path, caplog):
+    reply = handle(query("www.example.test"), ZONE)
+    querylog = QueryLog(tmp_path / "q.db")
+    with caplog.at_level("DEBUG"):
+        record(reply, "10.0.0.9", "udp", querylog)
+        querylog.close()
+        assert "10.0.0.9" not in caplog.text and "www.example.test" not in caplog.text
+        record(reply, "10.0.0.9", "udp", None)
+    assert "10.0.0.9 www.example.test" in caplog.text
 
 
 def test_an_unreadable_reply_is_skipped(tmp_path, caplog):
@@ -170,7 +180,7 @@ def test_sigterm_ends_the_server_like_ctrl_c(started, tmp_path, monkeypatch):
 
 @pytest.mark.skipif(os.name == "nt", reason="Windows has no SIGTERM to send")
 def test_a_real_server_stopped_with_sigterm_keeps_its_log_and_exits_cleanly(tmp_path):
-    path, port = tmp_path / "q.db", free_port()
+    path, port = tmp_path / "q.db", free_port_for_udp_and_tcp()
     zone = os.path.join(os.path.dirname(__file__), "..", "examples", "example.test.zone")
     command = [sys.executable, "-m", "app.main", "--zone", zone, "--port", str(port)]
     log_flag = ["--query-log", str(path)]

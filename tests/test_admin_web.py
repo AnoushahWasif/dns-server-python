@@ -13,6 +13,7 @@ from app.admin import auth
 from app.admin.data import Store
 from app.admin.web import App, make_server
 from app.querylog import Flag, QueryLog, save_flags
+from app.verdicts import load as load_verdicts
 
 PASSWORD = "correct horse battery"  # noqa: S105 - a test password
 HOSTILE = "<script>alert(1)</script>.example"
@@ -66,6 +67,7 @@ def server(tmp_path, log, record, request):
         tmp_path / "audit.jsonl",
         frozenset(),
         options.get("secure", False),
+        None if options.get("no_verdicts") else tmp_path / "verdicts.jsonl",
     )
     httpd = make_server(app, "127.0.0.1", 0)
     port = httpd.server_address[1]
@@ -276,3 +278,149 @@ def test_unknown_pages_and_head(server):
     assert client.request("GET", "/nope")[0].status == 404
     reply, text = client.request("HEAD", "/login")
     assert reply.status == 200 and text == ""
+
+
+FINDING = {"kind": "tunnel", "client": "10.0.0.2", "domain": "tunnel.example"}
+KEY = ("tunnel", "many_names/10m", "10.0.0.2", "tunnel.example")
+SECOND = ("tunnel", "long_names/10m", "10.0.0.2", "tunnel.example")
+
+
+def mark(http, verdict, changes=None):
+    form = {**FINDING, **(changes or {}), "verdict": verdict, "csrf": http.csrf()}
+    return http.request("POST", "/verdict", form)
+
+
+def test_a_flag_can_be_marked_real_and_undone(server, tmp_path):
+    client, _, app = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'value="real"' in text and 'value="false_alarm"' in text
+    reply, _ = mark(client, "real")
+    assert reply.status == 303
+    assert load_verdicts(app.verdicts) == {KEY: "real"}
+    _, text = client.request("GET", "/")
+    assert "tunnel.example: marked real." in text
+    assert '<span class="verdict">Real</span>' in text and 'value="clear"' in text
+    assert 'value="false_alarm"' not in text  # undo first, then choose again
+    mark(client, "clear")
+    assert load_verdicts(app.verdicts) == {}
+    _, text = client.request("GET", "/")
+    assert "back to not reviewed" in text and 'value="false_alarm"' in text
+
+
+def test_a_verdict_is_audited(server, tmp_path):
+    client, _, app = server
+    client.sign_in()
+    mark(client, "false_alarm")
+    entry = app.audit.read_text(encoding="utf-8")
+    assert '"verdict": "false_alarm"' in entry and '"domain": "tunnel.example"' in entry
+
+
+def test_a_verdict_needs_the_csrf_token(server):
+    client, _, app = server
+    client.sign_in()
+    reply, _ = client.request("POST", "/verdict", {**FINDING, "verdict": "real", "csrf": "guess"})
+    assert reply.status == 403
+    assert not app.verdicts.exists()
+
+
+@pytest.mark.parametrize(
+    ("verdict", "changes"),
+    [
+        ("real", {"domain": "not-flagged.example"}),
+        ("real", {"kind": "dga"}),
+        ("real", {"client": ""}),
+        ("yes", {}),
+        ("", {}),
+    ],
+)
+def test_only_real_flags_and_known_choices_are_recorded(server, verdict, changes):
+    client, _, app = server
+    client.sign_in()
+    mark(client, verdict, changes)
+    assert not app.verdicts.exists()
+    _, text = client.request("GET", "/")
+    assert "wasn&#x27;t recognised; nothing was recorded" in text
+
+
+def test_flag_values_are_escaped_in_the_buttons(server, log):
+    with sqlite3.connect(log) as db:
+        save_flags(db, [Flag("10.0.0.3", 'a"b<i>.example', "dga", "name", "odd", {})], time.time())
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'value="a&quot;b&lt;i&gt;.example"' in text and "<i>" not in text
+
+
+@pytest.mark.parametrize("server", [{"no_verdicts": True}], indirect=True)
+def test_without_a_verdicts_file_there_are_no_buttons(server):
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert 'action="/verdict"' not in text
+    reply, _ = mark(client, "real")
+    assert reply.status == 404
+
+
+def fire(log, rule, reason="more names"):
+    with sqlite3.connect(log) as db:
+        save_flags(
+            db, [Flag("10.0.0.2", "tunnel.example", "tunnel", rule, reason, {})], time.time()
+        )
+
+
+def test_rules_on_one_domain_are_one_finding_with_one_verdict(server, log):
+    fire(log, "long_names/10m", "long names here")
+    client, _, app = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert text.count('<td class="name">tunnel.example</td>') == 1
+    assert "300 names" in text and "long names here" in text
+    assert '<div class="tile">Findings to review<b>1</b>' in text
+    mark(client, "false_alarm")
+    assert load_verdicts(app.verdicts) == {KEY: "false_alarm", SECOND: "false_alarm"}
+    _, text = client.request("GET", "/")
+    assert '<div class="tile">Findings to review<b>0</b>' in text
+
+
+def test_a_rule_that_fires_after_the_verdict_asks_again(server, log):
+    client, _, app = server
+    client.sign_in()
+    mark(client, "false_alarm")
+    fire(log, "long_names/10m")
+    _, text = client.request("GET", "/")
+    assert "More rules fired since the verdict" in text and 'value="real"' in text
+    assert '<div class="tile">Findings to review<b>1</b>' in text
+    mark(client, "real")
+    assert load_verdicts(app.verdicts) == {KEY: "real", SECOND: "real"}
+
+
+def test_the_overview_counts_the_last_day(server):
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert "Lookups<b>2</b>" in text and "Blocked<b>2</b><span>100.0% of lookups" in text
+    assert "Devices<b>1</b>" in text and 'class="warn"' not in text
+
+
+@pytest.mark.parametrize(
+    ("change", "said"),
+    [
+        ("DELETE FROM queries", "Nothing has been logged yet."),
+        ("UPDATE queries SET time = time - 7200", "The last lookup was logged at"),
+    ],
+)
+def test_a_quiet_log_gets_a_warning(server, log, change, said):
+    with sqlite3.connect(log) as db:
+        db.execute(change)
+    client, _, _ = server
+    client.sign_in()
+    reply, text = client.request("GET", "/")
+    assert reply.status == 200 and 'class="warn"' in text and said in text
+
+
+def test_the_page_has_nothing_the_csp_would_refuse(server):
+    client, _, _ = server
+    client.sign_in()
+    _, text = client.request("GET", "/")
+    assert "<script" not in text and "<style" not in text and " style=" not in text

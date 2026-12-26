@@ -43,6 +43,67 @@ class Store:
             (self.clock() - days * DAY, limit),
         )
 
+    def findings(self, days: int = 7, limit: int = 100) -> tuple[list[dict], int]:
+        """Flags grouped by kind, device and domain, newest first, and how many groups there
+        are. One tunnel sets off several rules; it's still one thing to look at."""
+        since = self.clock() - days * DAY
+        groups = self._rows(
+            "SELECT kind, client, domain, MIN(first_seen) AS first_seen,"
+            " MAX(last_seen) AS last_seen, COUNT(*) OVER () AS total FROM flags"
+            " WHERE last_seen >= ? GROUP BY kind, client, domain"
+            " ORDER BY MAX(last_seen) DESC, domain LIMIT ?",
+            (since, limit),
+        )
+        for group in groups:
+            group["flags"] = self._rows(
+                "SELECT rule, reason, last_seen, times FROM flags WHERE last_seen >= ?"
+                " AND kind = ? AND client = ? AND domain = ? ORDER BY last_seen DESC, rule",
+                (since, group["kind"], group["client"], group["domain"]),
+            )
+        return groups, groups[0]["total"] if groups else 0
+
+    def flag_keys(self, days: int = 7) -> list[dict]:
+        return self._rows(
+            "SELECT kind, rule, client, domain FROM flags WHERE last_seen >= ?",
+            (self.clock() - days * DAY,),
+        )
+
+    def rules(self, kind: str, client: str, domain: str) -> list[str]:
+        """The rules a finding has set off; none if there's no such finding."""
+        rows = self._rows(
+            "SELECT rule FROM flags WHERE kind = ? AND client = ? AND domain = ? ORDER BY rule",
+            (kind, client, domain),
+        )
+        return [row["rule"] for row in rows]
+
+    def activity(self, hours: int = 24) -> list[dict]:
+        """Lookups and blocks per clock hour, oldest first, hours with none included."""
+        this_hour = int(self.clock() // 3600)
+        first = this_hour - hours + 1
+        found = {
+            row["hour"]: row
+            for row in self._rows(
+                "SELECT CAST(time / 3600 AS INTEGER) AS hour, COUNT(*) AS lookups,"
+                " COUNT(blocked) AS blocked FROM queries WHERE time >= ? AND time < ?"
+                " GROUP BY hour",
+                (first * 3600, (this_hour + 1) * 3600),
+            )
+        }
+        none = {"lookups": 0, "blocked": 0}
+        return [
+            {"start": h * 3600, **{k: found.get(h, none)[k] for k in none}}
+            for h in range(first, this_hour + 1)
+        ]
+
+    def devices(self, hours: int = 24) -> int:
+        return self._rows(
+            "SELECT COUNT(DISTINCT client) AS n FROM queries WHERE time >= ?",
+            (self.clock() - hours * 3600,),
+        )[0]["n"]
+
+    def last_lookup(self) -> float | None:
+        return self._rows("SELECT MAX(time) AS last FROM queries", ())[0]["last"]
+
     def blocks(self, hours: int = 24, limit: int = 200) -> list[dict]:
         return self._rows(
             "SELECT name, blocked, COUNT(*) AS times, COUNT(DISTINCT client) AS clients,"
@@ -68,7 +129,7 @@ def safe_cell(value: object) -> str:
     return "'" + text if text.startswith(FORMULA) else text
 
 
-TIMES = ("time", "last", "first_seen", "last_seen")
+TIMES = ("time", "last", "first_seen", "last_seen", "start")
 
 
 def to_csv(rows: Iterable[dict], columns: list[str]) -> str:

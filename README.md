@@ -1,13 +1,31 @@
 # dns-server-python
 
-A DNS server written from the raw bytes up, with only the Python standard library. It parses
-and builds packets by hand (RFC 1035) answers authoritatively from a zone file, and resolves
-everything else either by forwarding to an upstream resolver or recursively from the root
-servers, through a TTL cache.
+A DNS server for a home or small office that watches for trouble. It blocks names on threat
+feeds, flags devices that look infected (malware-generated names, data smuggled out in DNS
+lookups), and says why in plain words. It runs on the Python standard library alone, down to
+parsing the packets.
 
-It started as the [CodeCrafters "Build your own DNS server"](https://app.codecrafters.io/courses/dns-server/overview)
+![The admin page: lookups per hour, and two findings with their reasons and verdict buttons](docs/images/admin.png)
+
+*A generated day, not a real network. The flags come from the real detector run over it.*
+
+Try it without touching your network (about half a minute to generate):
+
+```sh
+uv sync
+uv run python -m scripts.demo_log demo
+uv run python -m app.admin --set-password
+uv run python -m app.admin --db demo/queries.db     # http://127.0.0.1:8053/
+```
+
+Underneath is a full DNS server: it answers from a zone file, and resolves everything else by
+forwarding or recursively from the root servers, through a TTL cache. It started as the
+[CodeCrafters "Build your own DNS server"](https://app.codecrafters.io/courses/dns-server/overview)
 starter (the first commit is the untouched template) and goes past it, with the attacks on DNS
 in mind: malformed packets, compression loops, cache poisoning and amplification.
+
+It hasn't run on a real network yet. The [pilot](docs/PILOT.md) is next, and its false-alarm
+numbers will go here.
 
 ## Status
 
@@ -32,7 +50,7 @@ in mind: malformed packets, compression loops, cache poisoning and amplification
 | A config file (`--config`), and no rate limiting for the home network's own devices | done |
 | Admin page: flags, blocks, search, CSV export, "allow this domain" | done |
 | Docker image (non-root, read-only, health check), built and scanned in CI | done |
-| Home-network pilot ([plan](docs/SENSOR.md)) | next |
+| Home-network pilot ([runbook](docs/PILOT.md)) | next |
 
 ## Quick start
 
@@ -42,7 +60,7 @@ Needs [uv](https://docs.astral.sh/uv/).
 uv sync
 uv run python -m app.main --zone examples/example.test.zone   # 127.0.0.1:2053/udp
 uv run python -m app.query docs.example.test                  # in another terminal
-uv run pytest                                                 # 680 tests
+uv run pytest                                                 # 757 tests
 ```
 
 ```
@@ -248,6 +266,10 @@ $ sqlite3 queries.db "SELECT client, name, rcode, blocked, transport FROM querie
 - The same file has a `flags` table for what detection finds: one row per kind, rule, device
   and domain, with the reason in words and the numbers as JSON. A log made by an older version
   gets the table added on start, rows kept.
+- **It's the only copy.** With `--query-log`, lookups aren't printed on the console, because
+  Docker and journald keep what's printed: unhashed, and past the retention period. Findings
+  are still printed, with the device as the log has it, and so is the address of a client
+  whose connection failed, without a name.
 - **`--hash-clients`** stores a keyed hash (HMAC-SHA256, 64 bits) of each address instead of the
   address. The key is made on first use and kept next to the database (`queries.key`), so a
   device keeps the same hash across restarts. Hashes can still be linked to each other; that's
@@ -314,6 +336,13 @@ From the DGA model it raises two kinds of flag:
   alarms (short or run-together real names) land here, since real sites resolve.
 
 Blocked lookups, local names (`.local`, `.lan`, `home.arpa`) and reverse lookups aren't scored.
+A name under a private suffix from the Public Suffix List (`d7mkfjxxsidmm4.cloudfront.net`,
+`someone.github.io`) only counts towards a burst. The hosting company picked that label, often
+at random, so it can't raise a single-name flag. Running three generated days through the
+detector showed why: 1,404 single-name flags, every one a CloudFront name, and none after
+the change. Bursts still score these names, because some DGA families use dynamic DNS
+(mewsei on `no-ip.org`, symmi and corebot on `ddns.net`) and ask mostly for names that don't
+exist.
 If the model file doesn't pass its checks, DGA detection is off with a warning and the
 tunnelling rules still run.
 
@@ -327,10 +356,20 @@ uv run python -m app.admin --db queries.db --allowlist my-allowlist.txt
 # then open http://127.0.0.1:8053/
 ```
 
-It shows the last week's flags with their reasons, the last day's blocks, a search over 30
-days, and CSV exports. Each block has an **Allow** button. It adds the domain to the
+It shows lookups per hour, the last week's findings with their reasons, the last day's
+blocks, a search over 30 days, and CSV exports. If nothing has been logged for an hour it says
+so, since the sensor may be down or devices may be going around it. Each block has an **Allow** button. It adds the domain to the
 allowlist file the DNS server was started with, which the server reloads within 10 seconds,
 and appends who, from where and when to `admin-audit.jsonl`.
+
+A tunnel usually sets off several rules, so flags on the same device and domain are shown as
+one finding, with **Real** and **False alarm** buttons (and **Undo**) that mark all of them. If
+another rule fires after the verdict, the finding comes back for review. The choice goes to
+`verdicts.jsonl` next to the log, one JSON line each with the last one winning, so the log
+itself stays read-only. A verdict names the flag by kind, rule, device and domain, so it still
+applies if the flag is purged and found again. The pilot's false-alarm numbers come from
+these. Retention doesn't touch this file: it keeps the device (hashed, with
+`hash_clients`) and domain of each marked flag until you delete it.
 
 What protects it:
 - **Password:** one account, with the password stored as a scrypt hash (0.4 s a try on this
@@ -370,7 +409,7 @@ On generated traffic (`python -m scripts.tunnel_check`, a few seconds):
 | Slow leak, 30 hex characters in an A lookup every 10 or 30 s | over the day |
 | Slow leak, one a minute | **missed** (1,424 names, under the day limit of 2,000) |
 | Beacon asking for TXT orders every 1 or 5 minutes | over the day |
-| A normal day: 8 devices, 48,362 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged |
+| A normal day: 8 devices, 48,362 lookups, with video, ad frames, Apple push, CloudFront | nothing flagged by these rules (the DGA model's CloudFront false alarms are covered above) |
 
 The tunnels are written from how each tool encodes data; no tool was run. The normal day is
 built from patterns real services use, so "nothing flagged" says the limits aren't silly,
@@ -380,6 +419,19 @@ and it's now 52. Antivirus and mail-blocklist services that ask questions over D
 are skipped ([never_flag.txt](app/detect/never_flag.txt)); without that, one device's
 antivirus is flagged as a tunnel.
 
+### Pilot report
+
+```sh
+uv run python -m app.report --db queries.db --days 28 > pilot.md
+```
+
+It reads the log (read-only) and the verdicts file and writes markdown. You get a summary
+(lookups, devices, share blocked, findings split into real, false alarm and not reviewed,
+false alarms a day), then a table per UTC day, flags by rule, and blocks by list. A day with no
+lookups still gets a row, so a gap where the sensor was down shows up. The pilot's numbers in
+this README will come from this, not from counting by hand. As on the admin page, a tunnel
+that sets off five rules is one finding, so a false alarm isn't counted five times.
+
 ### Docker
 
 `docker-compose.yml` runs the sensor and the admin page from one image, with the config in
@@ -387,6 +439,7 @@ antivirus is flagged as a tunnel.
 with hashed clients, detection):
 
 ```sh
+cp .env.example .env     # and put this machine's LAN address in it
 mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
 docker compose run --rm admin --set-password --password-file /data/admin.json
 docker compose up -d
@@ -399,13 +452,18 @@ docker compose up -d
   and only `/data` is writable.
 - The health check opens a TCP connection to port 53 rather than sending a query, so it doesn't
   add a row to the log every 30 seconds.
+- DNS is published on the LAN address only. Ubuntu's own resolver already holds port 53 on
+  loopback, so publishing on every address fails there.
 - The admin page is published on the host's loopback only (`127.0.0.1:8053`).
+- `docker-compose.host.yml` puts the sensor on the host's network, for when Docker shows
+  every device as one address.
 - CI builds the image and starts it read-only with no capabilities. It waits for the health
   check, checks the uid, and asks a question over UDP and TCP. Then Trivy scans the image
-  (HIGH and CRITICAL fail the build) and the Dockerfile.
+  (HIGH and CRITICAL fail the build) and the Dockerfile. Both compose setups are started too,
+  with a lookup, a sign-in and a report through each (`tests/compose.sh`).
 
-I haven't run it on a machine of my own yet: the CI job is the only place it has been built.
-The pilot is where it runs for real.
+I haven't run it on a machine of my own yet, only on CI's Ubuntu hosts. The pilot is where it
+runs for real.
 
 ## Structure
 
@@ -415,7 +473,9 @@ app/zone.py       zone files and authoritative lookups
 app/server.py     one query in, one reply out
 app/main.py       UDP and TCP listeners and the query log
 app/config.py     the TOML config file, turned into checked flags
-app/admin/        the admin page: sign-in, read-only data, allow, web
+app/admin/        the admin page: sign-in, read-only data, allow, chart, web
+app/verdicts.py   real / false-alarm marks on flags
+app/report.py     the pilot report
 Dockerfile, docker-compose.yml   the image and the two services
 app/tcp.py        TCP framing, and the selector loop that serves connections
 app/ratelimit.py  response rate limiting per client network and response
@@ -430,9 +490,10 @@ app/cache.py      TTL cache with negative caching
 app/forwarder.py  asks upstream resolvers, keeps only the question's chain
 app/resolver.py   recursive resolving from the root
 examples/         an example zone, block and allow lists
-scripts/          benchmarks, the public suffix list updater, generated traffic
+scripts/          benchmarks, the public suffix list updater, generated traffic, the demo day
 docs/ARCHITECTURE.md   decisions and the STRIDE threat model
 docs/SENSOR.md    the plan for turning it into a DNS security sensor
+docs/PILOT.md     how the home-network pilot is run
 notebooks/        training and testing the DGA model
 tests/
 ```

@@ -1,4 +1,7 @@
+import os
 import socket
+import subprocess
+import sys
 import threading
 import time
 
@@ -10,6 +13,7 @@ from app.query import ask
 from app.server import TCP_LIMIT, handle
 from app.tcp import frame, read_message
 from app.zone import parse
+from tests.fakes import free_port_for_udp_and_tcp
 
 BIG = parse("$TTL 60\n" + "".join(f'@ IN TXT "{i:03d}{"x" * 200}"\n' for i in range(5)), "big.test")
 
@@ -88,23 +92,6 @@ def test_garbage_over_tcp_gets_formerr_and_the_connection_survives():
         conn.sendall(frame(query(id_=9)))
         assert Message.parse(read_message(conn, 2)).header.id == 9
     sock.close()
-
-
-def free_port_for_udp_and_tcp() -> int:
-    """A port free for both: the UDP probe's port may be taken for TCP."""
-    for _ in range(20):
-        with (
-            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
-            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp,
-        ):
-            udp.bind(("127.0.0.1", 0))
-            port = udp.getsockname()[1]
-            try:
-                tcp.bind(("127.0.0.1", port))
-            except OSError:
-                continue
-        return port
-    raise RuntimeError("no port free for both")
 
 
 @pytest.fixture(scope="module")
@@ -231,3 +218,34 @@ def test_closing_the_listener_stops_the_loop():
     sock.close()
     thread.join(3)
     assert not thread.is_alive()
+
+
+def start_server(port):
+    zone = os.path.join(os.path.dirname(__file__), "..", "examples", "example.test.zone")
+    command = [sys.executable, "-m", "app.main", "--zone", zone, "--port", str(port)]
+    # our own interpreter with fixed arguments
+    server = subprocess.Popen(command, stderr=subprocess.PIPE)  # noqa: S603
+    for _ in range(100):
+        try:
+            ask("example.test", Type.A, "127.0.0.1", port, timeout=0.2, tcp=True)
+            return server
+        except OSError:
+            if server.poll() is not None:
+                break
+            time.sleep(0.05)
+    server.kill()
+    raise AssertionError(server.communicate()[1].decode())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows lets a closed server's port go at once")
+def test_a_restart_with_a_client_connected_gets_the_port_back():
+    port = free_port_for_udp_and_tcp()
+    first = start_server(port)
+    with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+        client.sendall(frame(query()))
+        assert read_message(client, 2)
+        first.terminate()
+        first.communicate(timeout=10)
+    second = start_server(port)
+    second.terminate()
+    second.communicate(timeout=10)

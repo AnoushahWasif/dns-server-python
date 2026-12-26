@@ -86,6 +86,7 @@ def test_it_serves_on_loopback_and_stops_cleanly(tmp_path, cheap_record, monkeyp
     assert (host, port) == ("127.0.0.1", 8053)
     assert app.hosts == {"127.0.0.1:8053", "localhost:8053"}
     assert app.allowlist is None and app.audit == tmp_path / "admin-audit.jsonl"
+    assert app.verdicts == tmp_path / "verdicts.jsonl"
     assert "the Allow button is off" in caplog.text and FakeServer.closed
 
 

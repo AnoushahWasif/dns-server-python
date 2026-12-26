@@ -1,6 +1,7 @@
 """A fake upstream resolver and record makers shared by the tests."""
 
 import contextlib
+import os
 import socket
 import struct
 import threading
@@ -9,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import replace
 
 from app.message import Header, Message, Rcode, Record, Type, encode_name
-from app.tcp import frame, read_message
+from app.tcp import frame, listening_socket, read_message
 from app.zone import Zone
 
 Reply = Callable[[Message], Message | None]
@@ -37,9 +38,7 @@ class FakeUpstream:
     def serve_tcp(self, reply: Reply) -> None:
         """Also answer over TCP, on the same address and port."""
         self.tcp_reply = reply
-        self.listener = socket.socket(self.family, socket.SOCK_STREAM)
-        self.listener.bind(self.address)
-        self.listener.listen(8)
+        self.listener = listening_socket(self.address, 8, self.family)
         threading.Thread(target=self.run_tcp, daemon=True).start()
 
     def run_tcp(self):
@@ -159,3 +158,22 @@ def udp_round_trip(packet: bytes, port: int, size: int = 512, wait: float = 10.0
             except (TimeoutError, ConnectionResetError):  # not listening yet
                 continue
     raise AssertionError("no reply")
+
+
+def free_port_for_udp_and_tcp() -> int:
+    """A port free for both: the UDP probe's port may be taken for TCP."""
+    for _ in range(20):
+        with (
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
+            socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp,
+        ):
+            udp.bind(("127.0.0.1", 0))
+            port = udp.getsockname()[1]
+            if os.name != "nt":  # as the server binds it
+                tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                tcp.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError("no port free for both")

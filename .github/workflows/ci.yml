@@ -89,3 +89,18 @@ jobs:
           docker run --rm -v "$PWD:/src" -w /src
           aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
           config --exit-code 1 --severity HIGH,CRITICAL /src/Dockerfile
+
+  # The pilot runbook's setup, on a host that already has a resolver on port 53.
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [ports, host]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: tests/compose.sh ${{ matrix.mode }}

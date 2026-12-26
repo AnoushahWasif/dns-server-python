@@ -1,13 +1,17 @@
 # The sensor and its admin page. Before the first start:
+#   cp .env.example .env      and put this machine's LAN address in it
 #   mkdir data && touch data/allowlist.txt && sudo chown -R 10001 data
 #   docker compose run --rm admin --set-password --password-file /data/admin.json
 services:
   sensor:
     build: .
     restart: unless-stopped
+    command: ["--config", "/config/sensor.toml", "--host", "0.0.0.0"]
+    # On the LAN address only: Ubuntu's own resolver already has port 53 on loopback, and
+    # nothing outside the LAN should reach this.
     ports:
-      - "53:53/udp"
-      - "53:53/tcp"
+      - "${SENSOR_ADDRESS:?put this machine's LAN address in .env}:53:53/udp"
+      - "${SENSOR_ADDRESS:?put this machine's LAN address in .env}:53:53/tcp"
     volumes:
       - ./data:/data
       - ./examples/docker/sensor.toml:/config/sensor.toml:ro
@@ -15,6 +19,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: 5m, max-file: "3"}}
 
   admin:
     build: .
@@ -32,6 +37,7 @@ services:
     tmpfs: [/tmp]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: 5m, max-file: "3"}}
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8053), 3).close()"]
     depends_on: [sensor]
