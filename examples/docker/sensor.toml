@@ -11,4 +11,5 @@ allowlist = ["/data/allowlist.txt"]   # the admin page's Allow button writes her
 query_log = "/data/queries.db"
 retention_days = 30
 hash_clients = true
+# no_log = ["192.168.1.40"]   # devices to answer and block for, but keep no record of
 detect = true

@@ -8,8 +8,8 @@ end, not from memory.
 
 - **Ask everyone in the house.** The log holds every name every device looks up for 30 days,
   which is a record of everyone's browsing. Say what's kept, for how long, and who can see it
-  (the admin page, loopback only). Leave out any device whose owner says no; see "Leaving a
-  device out" below.
+  (the admin page, loopback only). Leave out any device whose owner says no, before the first
+  start; see "Leaving a device out" below.
 - **A Linux machine that stays on**, like a Raspberry Pi 4 or an old laptop, with Docker and
   a fixed LAN address (a DHCP reservation in the router). Windows and macOS Docker put the
   container behind a VM, so devices may all show up as one address.
@@ -90,8 +90,19 @@ Change `192.168.1.` to your LAN's range.
 
 ## Leaving a device out
 
-Give that device a manual DNS server (the router's own, or a public one) in its network
-settings. The sensor never sees it.
+1. Give the device a fixed address in the router (a DHCP reservation). On a phone, first turn
+   off the changing Wi-Fi address for this network ("Private Wi-Fi Address" on iOS,
+   "Randomized MAC" on Android), or it may come back under another address and be logged.
+2. Put the address in `examples/docker/sensor.toml`: `no_log = ["192.168.1.40"]`.
+3. `docker compose up -d --force-recreate sensor`. The log line "leaving out 1 by address"
+   confirms it. Anything already stored about the device is deleted at this point.
+4. Look something up on the device, then search for that name on the admin page. Nothing
+   should come up. If it does, the sensor sees a different address than you expect; the
+   first-day check on device addresses says what to do.
+
+The device is still protected by the block lists, but detection doesn't look at it. Marks made
+on its findings stay in `verdicts.jsonl` until you delete that file. If the owner would rather
+not use the sensor at all, set a DNS server by hand in the device's network settings.
 
 ## Ending it, or undoing it at any time
 
@@ -104,7 +115,7 @@ settings. The sensor never sees it.
 
 ## What goes in the README
 
-From the final report: days run, devices, lookups, share blocked, findings real / false alarm /
+From the final report: days run, devices (and how many were left out), lookups, share blocked, findings real / false alarm /
 unreviewed, false alarms a day, flags by rule, and anything real that was caught, in a
 sentence each. Also the gaps and what over-blocking was allowed. A handful of devices on one
 network is a first reading, not a rate for offices, and the README should say so.

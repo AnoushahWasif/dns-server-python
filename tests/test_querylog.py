@@ -295,3 +295,46 @@ def test_flags_past_the_retention_period_are_deleted(path):
         save_flags(db, [a_flag(domain="recent.example")], NOW - 29 * DAY)
     QueryLog(path, retention_days=30, clock=lambda: NOW).close()
     assert [row["domain"] for row in flag_rows(path)] == ["recent.example"]
+
+
+OTHER = "192.168.1.30"
+
+
+def test_a_skipped_device_is_never_written(path):
+    querylog = QueryLog(path, clock=lambda: NOW, skip=["192.168.1.20"])
+    querylog.put(entry("private.example"))
+    querylog.put(entry("other.example", client=OTHER))
+    querylog.close()
+    assert rows(path, "client, name") == [(OTHER, "other.example")]
+    assert querylog.dropped == 0  # left out on purpose, so not reported as lost
+
+
+@pytest.mark.parametrize("before", [None, b"k" * 32])
+@pytest.mark.parametrize("after", [None, b"k" * 32])
+def test_skipping_a_device_deletes_what_was_kept_on_it(path, before, after):
+    """Hashed or not. Rows hashed before hashing was switched off are the exception: without
+    the key there's no telling whose they are."""
+    querylog = QueryLog(path, key=before, clock=lambda: NOW)
+    querylog.put(entry("private.example"))
+    querylog.put(entry("other.example", client=OTHER))
+    querylog.close()
+    stored = [hash_client(before, c) if before else c for c in ("192.168.1.20", OTHER)]
+    with sqlite3.connect(path) as db:
+        save_flags(db, [Flag(c, "tunnel.example", "tunnel", "long", "why") for c in stored], NOW)
+
+    QueryLog(path, key=after, clock=lambda: NOW, skip=["192.168.1.20"]).close()
+    left = stored if before and not after else stored[1:]
+    assert rows(path, "client") == [(c,) for c in left]
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT client FROM flags ORDER BY id").fetchall() == [(c,) for c in left]
+
+
+def test_deleted_names_are_gone_from_the_file_too(path):
+    querylog = QueryLog(path, clock=lambda: NOW)
+    querylog.put(entry("private.example"))
+    querylog.put(entry("other.example", client=OTHER))
+    querylog.close()
+    assert b"private.example" in path.read_bytes()
+    QueryLog(path, clock=lambda: NOW, skip=["192.168.1.20"]).close()
+    left = b"".join(file.read_bytes() for file in path.parent.iterdir())
+    assert b"other.example" in left and b"private.example" not in left

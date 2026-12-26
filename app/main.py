@@ -291,19 +291,30 @@ def build_updater(args: argparse.Namespace) -> Updater | None:
     return updater
 
 
-def open_query_log(path: Path, retention_days: int, hash_clients: bool) -> QueryLog:
+def device(text: str) -> str:
+    """One IPv4 address. Not a network: a wrong prefix would quietly stop the whole log."""
+    try:
+        return str(ipaddress.IPv4Address(text))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a single IPv4 address") from None
+
+
+def open_query_log(
+    path: Path, retention_days: int, hash_clients: bool, no_log: list[str]
+) -> QueryLog:
     """The log, or exit with why not. The hashing key sits next to the database, so the
     hashes stay the same across restarts."""
     try:
         key = load_key(path.with_suffix(".key")) if hash_clients else None
-        querylog = QueryLog(path, retention_days, key)
+        querylog = QueryLog(path, retention_days, key, skip=no_log)
     except LogError as error:
         sys.exit(str(error))
     log.info(
-        "logging queries to %s for %d days%s",
+        "logging queries to %s for %d days%s%s",
         path,
         retention_days,
         ", clients hashed" if hash_clients else "",
+        f", leaving out {len(set(no_log))} by address" if no_log else "",
     )
     return querylog
 
@@ -414,6 +425,14 @@ def main(argv: list[str] | None = None) -> None:
         help="log a keyed hash of each client address, not the address",
     )
     parser.add_argument(
+        "--no-log",
+        type=device,
+        action="append",
+        default=[],
+        help="address of a device to keep out of the query log and detection; what the log "
+        "already has on it is deleted",
+    )
+    parser.add_argument(
         "--detect",
         action="store_true",
         help="flag DGA names and DNS tunnels in the query log every minute (needs --query-log)",
@@ -439,6 +458,8 @@ def main(argv: list[str] | None = None) -> None:
         )
     if (args.hash_clients or args.retention_days is not None) and not args.query_log:
         parser.error("--hash-clients and --retention-days only make sense with --query-log")
+    if args.no_log and not args.query_log:
+        parser.error("--no-log only makes sense with --query-log")
     if args.detect and not args.query_log:
         parser.error("--detect reads the query log: give --query-log too")
     retention_days = 30 if args.retention_days is None else args.retention_days
@@ -477,7 +498,7 @@ def main(argv: list[str] | None = None) -> None:
         updating.start()
     querylog = None
     if args.query_log:
-        querylog = open_query_log(args.query_log, retention_days, args.hash_clients)
+        querylog = open_query_log(args.query_log, retention_days, args.hash_clients, args.no_log)
     detecting = None
     if args.detect:
         detecting = threading.Thread(

@@ -65,6 +65,23 @@ def test_a_block_for_a_client_without_edns_is_logged_with_its_reason(monkeypatch
     assert rows(path)[0][3:5] == (Rcode.NXDOMAIN, "www.example.test is on the threats list")
 
 
+def test_a_device_left_out_of_the_log_is_still_answered_and_blocked(monkeypatch, tmp_path, caplog):
+    fake = RecordingSocket()
+    fake.incoming = [
+        (query("www.example.test"), ("10.0.0.9", 53)),
+        (query("ns1.example.test"), ("10.0.0.9", 53)),
+        (query("ns1.example.test"), ("10.0.0.8", 53)),
+    ]
+    path = tmp_path / "q.db"
+    policy = Policy({"threats": frozenset({"www.example.test"})}, frozenset())
+    with caplog.at_level("DEBUG"):
+        run(monkeypatch, fake, QueryLog(path, skip=["10.0.0.9"]), policy=policy)
+    codes = sorted(Message.parse(reply).header.rcode for reply in fake.calls)
+    assert codes == [Rcode.NOERROR, Rcode.NOERROR, Rcode.NXDOMAIN]
+    assert [row[0] for row in rows(path)] == ["10.0.0.8"]
+    assert "example.test" not in caplog.text  # not on the console instead
+
+
 def test_a_reply_that_couldnt_be_sent_is_still_logged(monkeypatch, tmp_path):
     fake = FlakySocket()  # its first send fails
     path = tmp_path / "q.db"
@@ -139,6 +156,15 @@ def test_hash_clients_keeps_a_key_next_to_the_log(started, tmp_path):
     assert hash_client(key, "10.0.0.9") != "10.0.0.9"
 
 
+def test_no_log_is_passed_on_and_counted_without_naming_the_device(started, tmp_path, caplog):
+    path = tmp_path / "q.db"
+    flags = ["--no-log", "10.0.0.9", "--no-log", "10.0.0.8", "--no-log", "10.0.0.8"]
+    with caplog.at_level("INFO"), pytest.raises(KeyboardInterrupt):
+        main(["--query-log", str(path), *flags])
+    assert started["querylog"].skip == {"10.0.0.9", "10.0.0.8"}
+    assert "leaving out 2 by address" in caplog.text and "10.0.0." not in caplog.text
+
+
 def test_no_query_log_by_default(started):
     with pytest.raises(KeyboardInterrupt):
         main([])
@@ -151,6 +177,9 @@ def test_no_query_log_by_default(started):
         (["--hash-clients"], "only make sense with --query-log"),
         (["--retention-days", "7"], "only make sense with --query-log"),
         (["--query-log", "q.db", "--retention-days", "0"], "at least 1"),
+        (["--no-log", "10.0.0.9"], "only makes sense with --query-log"),
+        (["--query-log", "q.db", "--no-log", "10.0.0.0/24"], "isn't a single IPv4 address"),
+        (["--query-log", "q.db", "--no-log", "tv.local"], "isn't a single IPv4 address"),
     ],
 )
 def test_query_log_flag_mistakes_are_usage_errors(flags, said, capsys):

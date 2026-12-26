@@ -89,6 +89,7 @@ def test_the_same_setting_in_both_places_is_refused(tmp_path, capsys, flag):
         ("forward = ['not-an-ip']\n", "isn't an IPv4 address"),
         ("forward = ['1.1.1.1']\nrecursive = true\n", "not allowed with argument"),
         ("hash_clients = true\n", "only make sense with --query-log"),
+        ("no_log = '10.0.0.9'\n", "no_log: should be a list of strings"),
     ],
 )
 def test_a_bad_file_stops_the_start_saying_where(tmp_path, capsys, text, said):
