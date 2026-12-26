@@ -13,7 +13,7 @@ import sqlite3
 import stat
 import threading
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -144,7 +144,10 @@ def hash_client(key: bytes, client: str) -> str:
 class QueryLog:
     """`put()` never waits: the record goes on a bounded queue, or if that's full (a flood, a
     slow disk) it's dropped and counted. A writer thread inserts batches. Losing log rows
-    under a flood is better than answering slower, which would make the flood worse."""
+    under a flood is better than answering slower, which would make the flood worse.
+
+    Nothing is kept for the addresses in `skip`: their lookups aren't written, and rows and
+    flags from before they were listed are deleted on opening."""
 
     def __init__(
         self,
@@ -154,12 +157,14 @@ class QueryLog:
         max_queue: int = 10_000,
         batch: int = 500,
         clock: Callable[[], float] = time.time,
+        skip: Collection[str] = (),
     ):
         if retention_days < 1:
             raise ValueError("keep the log at least 1 day")
         self.path = path
         self.retention = retention_days * DAY
         self.key = key
+        self.skip = frozenset(skip)
         self.batch = batch
         self.clock = clock
         self.dropped = 0  # records the full queue turned away
@@ -186,15 +191,30 @@ class QueryLog:
                 raise LogError(f"{self.path} was made by a newer version (schema {version})")
             db.execute("PRAGMA journal_mode=WAL")
             db.execute("PRAGMA synchronous=NORMAL")  # with WAL: safe, and no fsync per batch
+            db.execute("PRAGMA secure_delete=ON")  # or deleted names stay readable in the file
             if version == 0:
                 db.executescript(SCHEMA + FLAGS + f"PRAGMA user_version={SCHEMA_VERSION};")
             elif version == 1:  # a log from before flags: keep its rows
                 db.executescript(f"BEGIN; {FLAGS} PRAGMA user_version=2; COMMIT;")
+            self._forget_skipped(db)
         except (OSError, sqlite3.Error) as error:
             raise LogError(f"can't open the query log {self.path}: {error}") from None
         return db
 
+    def _forget_skipped(self, db: sqlite3.Connection) -> None:
+        # both forms, in case hashing was switched on or off while the log was in use
+        stored = [(client,) for client in self.skip]
+        if self.key:
+            stored += [(hash_client(self.key, client),) for client in self.skip]
+        with db:
+            db.executemany("DELETE FROM queries WHERE client = ?", stored)
+            db.executemany("DELETE FROM flags WHERE client = ?", stored)
+        if stored:  # the write-ahead file may still hold the rows
+            db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
     def put(self, entry: Entry) -> None:
+        if entry.client in self.skip:
+            return
         try:
             self._queue.put_nowait(entry)
         except queue.Full:
